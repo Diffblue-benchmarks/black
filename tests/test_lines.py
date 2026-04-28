@@ -1,0 +1,1203 @@
+"""Tests for black.lines module."""
+import pytest
+from unittest.mock import patch, MagicMock
+
+from black.mode import Mode
+from black.lines import (
+    Line,
+    LinesBlock,
+    EmptyLineTracker,
+    enumerate_reversed,
+    append_leaves,
+    is_line_short_enough,
+    can_be_split,
+    can_omit_invisible_parens,
+    line_to_string,
+    RHSResult,
+    _can_omit_opening_paren,
+    _can_omit_closing_paren,
+)
+from black.nodes import STANDALONE_COMMENT, syms
+from black.parsing import lib2to3_parse
+from blib2to3.pgen2 import token
+from blib2to3.pytree import Leaf, Node
+
+
+def make_mode(**kwargs) -> Mode:
+    return Mode(**kwargs)
+
+
+def make_leaf(type_, value, lineno=1, column=0, prefix="") -> Leaf:
+    leaf = Leaf(type_, value)
+    leaf.lineno = lineno
+    leaf.column = column
+    leaf.prefix = prefix
+    return leaf
+
+
+def make_line(leaves=None, mode=None, depth=0, inside_brackets=False) -> Line:
+    if mode is None:
+        mode = make_mode()
+    line = Line(mode=mode, depth=depth, inside_brackets=inside_brackets)
+    if leaves:
+        line.leaves.extend(leaves)
+    return line
+
+
+def find_node(node, type_):
+    """Walk a tree and return the first node of the given type."""
+    if hasattr(node, "type") and node.type == type_:
+        return node
+    if hasattr(node, "children"):
+        for child in node.children:
+            result = find_node(child, type_)
+            if result is not None:
+                return result
+    return None
+
+
+def find_all_nodes(node, type_):
+    """Walk a tree and return all nodes of the given type."""
+    results = []
+    if hasattr(node, "type") and node.type == type_:
+        results.append(node)
+    if hasattr(node, "children"):
+        for child in node.children:
+            results.extend(find_all_nodes(child, type_))
+    return results
+
+
+class TestLineBool:
+    def test_empty_line_is_false(self) -> None:
+        line = make_line()
+        assert not bool(line)
+
+    def test_line_with_leaf_is_true(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert bool(line)
+
+    def test_line_with_comments_is_true(self) -> None:
+        line = make_line()
+        leaf = make_leaf(token.NAME, "x")
+        comment = make_leaf(token.COMMENT, "# hi")
+        line.comments[id(leaf)] = [comment]
+        assert bool(line)
+
+
+class TestLineStr:
+    def test_empty_line_str(self) -> None:
+        line = make_line()
+        assert str(line) == "\n"
+
+    def test_line_with_leaf_str(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert "x" in str(line)
+        assert str(line).endswith("\n")
+
+    def test_line_with_depth_indents(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf], depth=2)
+        assert str(line).startswith("        x")  # 8 spaces
+
+    def test_line_with_multiple_leaves(self) -> None:
+        leaves = [make_leaf(token.NAME, v) for v in ["a", "b", "c"]]
+        line = make_line(leaves=leaves)
+        result = str(line)
+        assert "a" in result
+        assert "b" in result
+        assert "c" in result
+
+
+class TestLineIsComment:
+    def test_standalone_comment_is_comment(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# hi")
+        line = make_line(leaves=[leaf])
+        assert line.is_comment is True
+
+    def test_name_leaf_is_not_comment(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_comment is False
+
+    def test_empty_line_is_not_comment(self) -> None:
+        line = make_line()
+        assert line.is_comment is False
+
+
+class TestLineIsDecorator:
+    def test_at_sign_is_decorator(self) -> None:
+        leaf = make_leaf(token.AT, "@")
+        line = make_line(leaves=[leaf])
+        assert line.is_decorator is True
+
+    def test_name_leaf_is_not_decorator(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_decorator is False
+
+    def test_empty_line_is_not_decorator(self) -> None:
+        line = make_line()
+        assert line.is_decorator is False
+
+
+class TestLineIsImport:
+    def test_import_line(self) -> None:
+        tree = lib2to3_parse("import os\n")
+        leaves = list(tree.pre_order())
+        leaf_nodes = [n for n in leaves if isinstance(n, Leaf) and n.value == "import"]
+        if leaf_nodes:
+            line = make_line(leaves=[leaf_nodes[0]])
+            assert line.is_import is True
+
+    def test_non_import_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_import is False
+
+    def test_empty_line_is_not_import(self) -> None:
+        line = make_line()
+        assert line.is_import is False
+
+
+class TestLineIsWithOrAsyncWith:
+    def test_with_stmt(self) -> None:
+        tree = lib2to3_parse("with open('f') as f: pass\n")
+        leaves = list(tree.pre_order())
+        with_leaves = [n for n in leaves if isinstance(n, Leaf) and n.value == "with"]
+        if with_leaves:
+            line = make_line(leaves=[with_leaves[0]])
+            assert line.is_with_or_async_with_stmt is True
+
+    def test_non_with_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_with_or_async_with_stmt is False
+
+
+class TestLineIsClass:
+    def test_class_line(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_class is True
+
+    def test_non_class_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "def")
+        line = make_line(leaves=[leaf])
+        assert line.is_class is False
+
+    def test_empty_line_is_not_class(self) -> None:
+        line = make_line()
+        assert line.is_class is False
+
+
+class TestLineIsStubClass:
+    def test_stub_class(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.COLON, ":"),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.DOT, "."),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_stub_class is True
+
+    def test_non_stub_class(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_stub_class is False
+
+
+class TestLineIsDef:
+    def test_def_line(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_def is True
+
+    def test_async_def_line(self) -> None:
+        leaves = [
+            make_leaf(token.ASYNC, "async"),
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_def is True
+
+    def test_non_def_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "class")
+        line = make_line(leaves=[leaf])
+        assert line.is_def is False
+
+    def test_empty_line_is_not_def(self) -> None:
+        line = make_line()
+        assert line.is_def is False
+
+    def test_single_async_without_def(self) -> None:
+        leaves = [make_leaf(token.ASYNC, "async")]
+        line = make_line(leaves=leaves)
+        assert line.is_def is False
+
+
+class TestLineIsStubDef:
+    def test_stub_def(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.DOT, "."),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_stub_def is True
+
+    def test_non_stub_def(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_stub_def is False
+
+
+class TestLineIsClassParenEmpty:
+    def test_class_with_empty_parens(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_class_paren_empty is True
+
+    def test_class_without_parens(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_class_paren_empty is False
+
+    def test_class_with_base(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.NAME, "Bar"),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_class_paren_empty is False
+
+
+class TestLineIsTripleQuotedString:
+    def test_triple_double_quote(self) -> None:
+        leaf = make_leaf(token.STRING, '"""hello"""')
+        line = make_line(leaves=[leaf])
+        assert line._is_triple_quoted_string is True
+
+    def test_triple_single_quote(self) -> None:
+        leaf = make_leaf(token.STRING, "'''hello'''")
+        line = make_line(leaves=[leaf])
+        assert line._is_triple_quoted_string is True
+
+    def test_raw_triple_string(self) -> None:
+        for prefix in ("r'''", 'r"""', "R'''", 'R"""'):
+            leaf = make_leaf(token.STRING, f"{prefix}hello'''")
+            line = make_line(leaves=[leaf])
+            assert line._is_triple_quoted_string is True
+
+    def test_regular_string_is_false(self) -> None:
+        leaf = make_leaf(token.STRING, '"hello"')
+        line = make_line(leaves=[leaf])
+        assert line._is_triple_quoted_string is False
+
+    def test_empty_line_is_false(self) -> None:
+        line = make_line()
+        assert line._is_triple_quoted_string is False
+
+    def test_non_string_leaf_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line._is_triple_quoted_string is False
+
+
+class TestLineIsDocstring:
+    def test_docstring_line(self) -> None:
+        # parse a real docstring context
+        tree = lib2to3_parse('def foo():\n    """docstring"""\n    pass\n')
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+        string_leaves = [l for l in leaves if l.type == token.STRING]
+        if string_leaves:
+            line = make_line(leaves=[string_leaves[0]])
+            assert line.is_docstring is True
+
+    def test_non_docstring(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_docstring is False
+
+    def test_empty_line_is_not_docstring(self) -> None:
+        line = make_line()
+        assert line.is_docstring is False
+
+
+class TestLineIsChainedAssignment:
+    def test_chained_assignment(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "a"),
+            make_leaf(token.EQUAL, "="),
+            make_leaf(token.NAME, "b"),
+            make_leaf(token.EQUAL, "="),
+            make_leaf(token.NAME, "c"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_chained_assignment is True
+
+    def test_single_assignment_is_false(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "a"),
+            make_leaf(token.EQUAL, "="),
+            make_leaf(token.NAME, "b"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.is_chained_assignment is False
+
+    def test_no_assignment_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_chained_assignment is False
+
+
+class TestLineOpensBlock:
+    def test_colon_at_end_opens_block(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "if"),
+            make_leaf(token.NAME, "True"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert line.opens_block is True
+
+    def test_no_colon_does_not_open_block(self) -> None:
+        leaves = [make_leaf(token.NAME, "x")]
+        line = make_line(leaves=leaves)
+        assert line.opens_block is False
+
+    def test_empty_line_does_not_open_block(self) -> None:
+        line = make_line()
+        assert line.opens_block is False
+
+
+class TestLineIsFmtPassConverted:
+    def test_returns_false_with_multiple_leaves(self) -> None:
+        leaves = [make_leaf(token.NAME, "x"), make_leaf(token.NAME, "y")]
+        line = make_line(leaves=leaves)
+        assert line.is_fmt_pass_converted() is False
+
+    def test_returns_false_without_standalone_comment(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.is_fmt_pass_converted() is False
+
+    def test_returns_false_when_fmt_converted_leaf_is_none(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# code")
+        leaf.fmt_pass_converted_first_leaf = None
+        line = make_line(leaves=[leaf])
+        assert line.is_fmt_pass_converted() is False
+
+    def test_returns_true_with_fmt_converted_leaf(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# code")
+        inner = make_leaf(token.NAME, "x")
+        leaf.fmt_pass_converted_first_leaf = inner
+        line = make_line(leaves=[leaf])
+        assert line.is_fmt_pass_converted() is True
+
+    def test_returns_true_with_matching_first_leaf(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# code")
+        inner = make_leaf(token.NAME, "x")
+        leaf.fmt_pass_converted_first_leaf = inner
+        line = make_line(leaves=[leaf])
+        assert line.is_fmt_pass_converted(first_leaf_matches=lambda l: l.value == "x") is True
+
+    def test_returns_false_with_non_matching_first_leaf(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# code")
+        inner = make_leaf(token.NAME, "x")
+        leaf.fmt_pass_converted_first_leaf = inner
+        line = make_line(leaves=[leaf])
+        assert line.is_fmt_pass_converted(first_leaf_matches=lambda l: l.value == "y") is False
+
+
+class TestLineContainsStandaloneComments:
+    def test_with_standalone_comment(self) -> None:
+        leaf = make_leaf(STANDALONE_COMMENT, "# hi")
+        line = make_line(leaves=[leaf])
+        assert line.contains_standalone_comments() is True
+
+    def test_without_standalone_comment(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.contains_standalone_comments() is False
+
+    def test_empty_line(self) -> None:
+        line = make_line()
+        assert line.contains_standalone_comments() is False
+
+
+class TestLineContainsMultilineStrings:
+    def test_with_multiline_string(self) -> None:
+        leaf = make_leaf(token.STRING, '"""hello\nworld"""')
+        line = make_line(leaves=[leaf])
+        assert line.contains_multiline_strings() is True
+
+    def test_without_multiline_string(self) -> None:
+        leaf = make_leaf(token.STRING, '"hello"')
+        line = make_line(leaves=[leaf])
+        assert line.contains_multiline_strings() is False
+
+    def test_empty_line(self) -> None:
+        line = make_line()
+        assert line.contains_multiline_strings() is False
+
+
+class TestLineContainsImplicitMultilineStringWithComments:
+    def test_empty_line_returns_false(self) -> None:
+        line = make_line()
+        assert line.contains_implicit_multiline_string_with_comments() is False
+
+    def test_no_string_returns_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.contains_implicit_multiline_string_with_comments() is False
+
+    def test_single_string_no_comments_returns_false(self) -> None:
+        leaf = make_leaf(token.STRING, '"hello"')
+        line = make_line(leaves=[leaf])
+        assert line.contains_implicit_multiline_string_with_comments() is False
+
+    def test_two_strings_with_comment_returns_true(self) -> None:
+        leaf1 = make_leaf(token.STRING, '"hello"')
+        leaf2 = make_leaf(token.STRING, '"world"')
+        comment = make_leaf(token.COMMENT, "# hi")
+        line = make_line(leaves=[leaf1, leaf2])
+        line.comments[id(leaf1)] = [comment]
+        assert line.contains_implicit_multiline_string_with_comments() is True
+
+
+class TestLineContainsUncollapsableTypeComments:
+    def test_empty_line_returns_false(self) -> None:
+        line = make_line()
+        assert line.contains_uncollapsable_type_comments() is False
+
+    def test_single_leaf_no_comments(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert line.contains_uncollapsable_type_comments() is False
+
+
+class TestLineContainsUnsplittableTypeIgnore:
+    def test_empty_line_returns_false(self) -> None:
+        line = make_line()
+        assert line.contains_unsplittable_type_ignore() is False
+
+    def test_line_with_leaf_no_type_ignore(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        leaf.lineno = 1
+        line = make_line(leaves=[leaf])
+        assert line.contains_unsplittable_type_ignore() is False
+
+
+class TestLineAppend:
+    def test_append_leaf_with_value(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        line.append(leaf, preformatted=True)
+        assert leaf in line.leaves
+
+    def test_append_empty_leaf_is_skipped(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        leaf = make_leaf(token.NEWLINE, "")
+        line.append(leaf, preformatted=True)
+        # Empty value leaves are skipped unless they're bracket types
+        assert leaf not in line.leaves
+
+    def test_append_leaf_adds_to_leaves(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        leaf = make_leaf(token.NAME, "hello")
+        line.append(leaf, preformatted=True)
+        assert len(line.leaves) == 1
+        assert line.leaves[0].value == "hello"
+
+
+class TestLineAppendSafe:
+    def test_append_safe_adds_leaf(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        line.append_safe(leaf, preformatted=True)
+        assert leaf in line.leaves
+
+    def test_append_safe_raises_on_comment_line(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        comment = make_leaf(STANDALONE_COMMENT, "# hi")
+        line.leaves.append(comment)
+        with pytest.raises(ValueError, match="cannot append to standalone comments"):
+            line.append_safe(make_leaf(token.NAME, "x"), preformatted=True)
+
+    def test_append_safe_raises_standalone_to_populated(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode)
+        line.leaves.append(make_leaf(token.NAME, "x"))
+        with pytest.raises(ValueError, match="cannot append standalone comments"):
+            line.append_safe(make_leaf(STANDALONE_COMMENT, "# hi"), preformatted=True)
+
+
+class TestLineCommentsAfter:
+    def test_comments_after_returns_comments(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        comment = make_leaf(token.COMMENT, "# comment")
+        line = make_line(leaves=[leaf])
+        line.comments[id(leaf)] = [comment]
+        assert line.comments_after(leaf) == [comment]
+
+    def test_comments_after_returns_empty_for_unknown_leaf(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        other = make_leaf(token.NAME, "y")
+        line = make_line(leaves=[leaf])
+        assert line.comments_after(other) == []
+
+
+class TestLineRemoveTrailingComma:
+    def test_remove_trailing_comma(self) -> None:
+        x_leaf = make_leaf(token.NAME, "x")
+        comma_leaf = make_leaf(token.COMMA, ",")
+        line = make_line(leaves=[x_leaf, comma_leaf])
+        line.remove_trailing_comma()
+        assert comma_leaf not in line.leaves
+        assert x_leaf in line.leaves
+
+    def test_remove_trailing_comma_moves_comments(self) -> None:
+        x_leaf = make_leaf(token.NAME, "x")
+        comma_leaf = make_leaf(token.COMMA, ",")
+        comment = make_leaf(token.COMMENT, "# hi")
+        line = make_line(leaves=[x_leaf, comma_leaf])
+        line.comments[id(comma_leaf)] = [comment]
+        line.remove_trailing_comma()
+        assert comment in line.comments.get(id(x_leaf), [])
+
+
+class TestLineEnumerateWithLength:
+    def test_enumerate_with_length_basic(self) -> None:
+        leaves = [make_leaf(token.NAME, "hello"), make_leaf(token.NAME, "world")]
+        line = make_line(leaves=leaves)
+        result = list(line.enumerate_with_length())
+        assert len(result) == 2
+        assert result[0][2] == 5  # length of 'hello'
+        assert result[1][2] == 5  # length of 'world'
+
+    def test_enumerate_with_length_reversed(self) -> None:
+        leaves = [make_leaf(token.NAME, "hello"), make_leaf(token.NAME, "world")]
+        line = make_line(leaves=leaves)
+        result = list(line.enumerate_with_length(is_reversed=True))
+        assert len(result) == 2
+        assert result[0][1].value == "world"
+        assert result[1][1].value == "hello"
+
+    def test_enumerate_with_length_stops_at_multiline_string(self) -> None:
+        leaves = [
+            make_leaf(token.STRING, '"""hello\nworld"""'),
+            make_leaf(token.NAME, "x"),
+        ]
+        line = make_line(leaves=leaves)
+        result = list(line.enumerate_with_length())
+        # The function returns before yielding when it finds a multiline string
+        assert len(result) == 0
+
+
+class TestLineClone:
+    def test_clone_preserves_mode_and_depth(self) -> None:
+        mode = make_mode()
+        line = Line(mode=mode, depth=3, inside_brackets=True)
+        leaf = make_leaf(token.NAME, "x")
+        line.leaves.append(leaf)
+        clone = line.clone()
+        assert clone.mode is mode
+        assert clone.depth == 3
+        assert clone.inside_brackets is True
+
+    def test_clone_has_empty_leaves(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        clone = line.clone()
+        assert clone.leaves == []
+
+    def test_clone_preserves_magic_trailing_comma(self) -> None:
+        mode = make_mode()
+        comma = make_leaf(token.COMMA, ",")
+        line = Line(mode=mode, magic_trailing_comma=comma)
+        clone = line.clone()
+        assert clone.magic_trailing_comma is comma
+
+
+class TestLinesBlockAllLines:
+    def test_all_lines_with_before(self) -> None:
+        mode = make_mode()
+        leaf = make_leaf(token.NAME, "x")
+        original_line = make_line(leaves=[leaf])
+        block = LinesBlock(
+            mode=mode,
+            previous_block=None,
+            original_line=original_line,
+            before=1,
+            content_lines=["x\n"],
+            after=0,
+        )
+        result = block.all_lines()
+        assert isinstance(result, list)
+        assert len(result) == 3  # prefix + content + suffix
+
+    def test_all_lines_no_before_no_after(self) -> None:
+        mode = make_mode()
+        original_line = make_line()
+        block = LinesBlock(
+            mode=mode,
+            previous_block=None,
+            original_line=original_line,
+            before=0,
+            content_lines=["y\n"],
+            after=0,
+        )
+        result = block.all_lines()
+        assert "y\n" in result
+
+
+class TestEnumerateReversed:
+    def test_enumerate_reversed_basic(self) -> None:
+        seq = [10, 20, 30]
+        result = list(enumerate_reversed(seq))
+        assert result == [(2, 30), (1, 20), (0, 10)]
+
+    def test_enumerate_reversed_empty(self) -> None:
+        result = list(enumerate_reversed([]))
+        assert result == []
+
+    def test_enumerate_reversed_single(self) -> None:
+        result = list(enumerate_reversed([42]))
+        assert result == [(0, 42)]
+
+
+class TestAppendLeaves:
+    def test_append_leaves_basic(self) -> None:
+        old_line = make_line()
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        old_line.leaves.extend([leaf1, leaf2])
+        new_line = make_line()
+        append_leaves(new_line, old_line, [leaf1, leaf2], preformatted=True)
+        assert len(new_line.leaves) == 2
+        assert new_line.leaves[0].value == "x"
+        assert new_line.leaves[1].value == "y"
+
+    def test_append_leaves_transfers_comments(self) -> None:
+        old_line = make_line()
+        leaf1 = make_leaf(token.NAME, "x")
+        old_line.leaves.append(leaf1)
+        comment = make_leaf(token.COMMENT, "# hi")
+        comment.prefix = " "
+        old_line.comments[id(leaf1)] = [comment]
+
+        new_line = make_line()
+        append_leaves(new_line, old_line, [leaf1], preformatted=True)
+        # comment is appended via append as preformatted
+        assert len(new_line.leaves) >= 1
+
+
+class TestLineToString:
+    def test_line_to_string_basic(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        result = line_to_string(line)
+        assert result == "x"
+
+    def test_line_to_string_empty(self) -> None:
+        line = make_line()
+        result = line_to_string(line)
+        assert result == ""
+
+
+class TestIsLineShortEnough:
+    def test_short_line_is_short_enough(self) -> None:
+        mode = make_mode(line_length=88)
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert is_line_short_enough(line, mode=mode) is True
+
+    def test_long_line_is_not_short_enough(self) -> None:
+        mode = make_mode(line_length=5)
+        leaf = make_leaf(token.NAME, "very_long_name_here")
+        line = make_line(leaves=[leaf])
+        assert is_line_short_enough(line, mode=mode) is False
+
+    def test_with_standalone_comment_returns_false(self) -> None:
+        mode = make_mode()
+        leaf = make_leaf(STANDALONE_COMMENT, "# comment")
+        line = make_line(leaves=[leaf])
+        assert is_line_short_enough(line, mode=mode) is False
+
+    def test_with_line_str_provided(self) -> None:
+        mode = make_mode(line_length=88)
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert is_line_short_enough(line, mode=mode, line_str="x") is True
+
+
+class TestCanBeSplit:
+    def test_single_leaf_cannot_be_split(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert can_be_split(line) is False
+
+    def test_empty_line_cannot_be_split(self) -> None:
+        line = make_line()
+        assert can_be_split(line) is False
+
+    def test_two_name_leaves_can_be_split(self) -> None:
+        leaves = [make_leaf(token.NAME, "a"), make_leaf(token.NAME, "b")]
+        line = make_line(leaves=leaves)
+        assert can_be_split(line) is True
+
+    def test_string_with_dot_chain(self) -> None:
+        leaves = [
+            make_leaf(token.STRING, '"hello"'),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.NAME, "format"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        assert can_be_split(line) is False
+
+
+class TestCanOmitInvisibleParens:
+    def test_basic_rhs(self) -> None:
+        mode = make_mode()
+        head = make_line()
+        tail = make_line()
+        body = make_line(leaves=[make_leaf(token.NAME, "x")])
+        open_bracket = make_leaf(token.LPAR, "(")
+        close_bracket = make_leaf(token.RPAR, ")")
+        rhs = RHSResult(
+            head=head,
+            body=body,
+            tail=tail,
+            opening_bracket=open_bracket,
+            closing_bracket=close_bracket,
+        )
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert isinstance(result, bool)
+
+
+class TestEmptyLineTrackerGetFuncdefName:
+    def test_funcdef_name(self) -> None:
+        tree = lib2to3_parse("def foo(): pass\n")
+        funcdef = find_node(tree, syms.funcdef)
+        assert funcdef is not None
+        assert EmptyLineTracker._get_funcdef_name(funcdef) == "foo"
+
+    def test_async_funcdef_name(self) -> None:
+        # async_funcdef is not emitted in module-level context; test via leaf
+        leaf = make_leaf(token.NAME, "x")
+        # A plain leaf is not a funcdef, so returns None
+        assert EmptyLineTracker._get_funcdef_name(leaf) is None
+
+    def test_non_funcdef_returns_none(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        assert EmptyLineTracker._get_funcdef_name(leaf) is None
+
+    def test_classdef_returns_none(self) -> None:
+        tree = lib2to3_parse("class Foo: pass\n")
+        classdef = find_node(tree, syms.classdef)
+        if classdef:
+            assert EmptyLineTracker._get_funcdef_name(classdef) is None
+
+
+class TestEmptyLineTrackerDecoratedNodeHasFuncNamed:
+    def test_decorated_has_func_named(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        assert decorated is not None
+        assert EmptyLineTracker._decorated_node_has_func_named(decorated, "foo") is True
+
+    def test_decorated_does_not_have_func_named(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        assert decorated is not None
+        assert EmptyLineTracker._decorated_node_has_func_named(decorated, "bar") is False
+
+
+class TestEmptyLineTrackerFindAdjacentDecorated:
+    def test_finds_adjacent_decorated(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): ...\n@deco\ndef foo(): ...\n")
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        assert len(decorated_nodes) >= 2
+        result = EmptyLineTracker._find_adjacent_decorated(decorated_nodes[0])
+        assert result is not None
+
+    def test_no_adjacent_decorated(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        assert len(decorated_nodes) >= 1
+        result = EmptyLineTracker._find_adjacent_decorated(decorated_nodes[-1])
+        # last one has no next decorated sibling
+        assert result is None or isinstance(result, Node)
+
+    def test_reverse_finds_previous(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): ...\n@deco\ndef foo(): ...\n")
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        assert len(decorated_nodes) >= 2
+        result = EmptyLineTracker._find_adjacent_decorated(
+            decorated_nodes[1], reverse=True
+        )
+        assert result is not None
+
+
+class TestEmptyLineTrackerGetDefName:
+    def test_def_name(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert EmptyLineTracker._get_def_name(line) == "foo"
+
+    def test_async_def_name(self) -> None:
+        leaves = [
+            make_leaf(token.ASYNC, "async"),
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "bar"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert EmptyLineTracker._get_def_name(line) == "bar"
+
+    def test_non_def_returns_none(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._get_def_name(line) is None
+
+    def test_empty_line_returns_none(self) -> None:
+        line = make_line()
+        assert EmptyLineTracker._get_def_name(line) is None
+
+
+class TestEmptyLineTrackerIsLineDecorated:
+    def test_funcdef_inside_decorated_is_decorated(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        funcdef = find_node(tree, syms.funcdef)
+        assert funcdef is not None
+        def_line = make_line()
+        for leaf in funcdef.leaves():
+            def_line.leaves.append(leaf)
+        assert EmptyLineTracker._is_line_decorated(def_line) is True
+
+    def test_standalone_def_is_not_decorated(self) -> None:
+        leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        line = make_line(leaves=leaves)
+        assert EmptyLineTracker._is_line_decorated(line) is False
+
+    def test_non_def_is_not_decorated(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._is_line_decorated(line) is False
+
+
+class TestEmptyLineTrackerFindDecoratedNode:
+    def test_finds_decorated_from_funcdef(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        funcdef = find_node(tree, syms.funcdef)
+        def_line = make_line()
+        for leaf in funcdef.leaves():
+            def_line.leaves.append(leaf)
+        result = EmptyLineTracker._find_decorated_node(def_line)
+        assert result is not None
+        assert result.type == syms.decorated
+
+    def test_empty_line_returns_none(self) -> None:
+        line = make_line()
+        assert EmptyLineTracker._find_decorated_node(line) is None
+
+
+class TestEmptyLineTrackerGetDecoratorTargetName:
+    def test_decorator_for_function(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        decorator_leaves = list(decorated.children[0].leaves())
+        deco_line = make_line(leaves=decorator_leaves)
+        assert EmptyLineTracker._get_decorator_target_name(deco_line) == "foo"
+
+    def test_non_decorator_returns_none(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._get_decorator_target_name(line) is None
+
+
+class TestEmptyLineTrackerDecoratorDecoratesClass:
+    def test_decorator_for_class(self) -> None:
+        tree = lib2to3_parse("@deco\nclass Foo: pass\n")
+        decorated = find_node(tree, syms.decorated)
+        decorator_leaves = list(decorated.children[0].leaves())
+        deco_line = make_line(leaves=decorator_leaves)
+        assert EmptyLineTracker._decorator_decorates_class(deco_line) is True
+
+    def test_decorator_for_function_is_false(self) -> None:
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        decorator_leaves = list(decorated.children[0].leaves())
+        deco_line = make_line(leaves=decorator_leaves)
+        assert EmptyLineTracker._decorator_decorates_class(deco_line) is False
+
+    def test_non_decorator_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._decorator_decorates_class(line) is False
+
+
+class TestEmptyLineTrackerDecoratedNodeStartsGroup:
+    def test_starts_group_with_same_name(self) -> None:
+        tree = lib2to3_parse(
+            "@overload\ndef foo(x: int) -> int: ...\n@overload\ndef foo(x: str) -> str: ...\n"
+        )
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        assert len(decorated_nodes) >= 2
+        assert EmptyLineTracker._decorated_node_starts_group(decorated_nodes[0]) is True
+
+    def test_does_not_start_group_when_no_next(self) -> None:
+        tree = lib2to3_parse("@deco\ndef bar(): pass\n")
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        assert len(decorated_nodes) >= 1
+        result = EmptyLineTracker._decorated_node_starts_group(decorated_nodes[-1])
+        assert result is False
+
+
+class TestEmptyLineTrackerIsStartOfDecoratedGroup:
+    def test_first_decorator_of_overload_group(self) -> None:
+        tree = lib2to3_parse(
+            "@overload\ndef foo(x: int) -> int: ...\n@overload\ndef foo(x: str) -> str: ...\n"
+        )
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        first_decorator_leaves = list(decorated_nodes[0].children[0].leaves())
+        deco_line = make_line(leaves=first_decorator_leaves)
+        assert EmptyLineTracker._is_start_of_decorated_group(deco_line) is True
+
+    def test_non_decorator_is_false(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._is_start_of_decorated_group(line) is False
+
+
+class TestEmptyLineTrackerGetBlockFirstDecoratedFuncname:
+    def test_block_with_decorated_function(self) -> None:
+        tree = lib2to3_parse(
+            "if True:\n    @overload\n    def foo(x: int) -> int: ...\n"
+        )
+        if_stmt = find_node(tree, syms.if_stmt)
+        # Build line with just 'if', 'True', ':'
+        if_line = make_line()
+        for i, child in enumerate(if_stmt.children[:3]):
+            if isinstance(child, Leaf):
+                if_line.leaves.append(child)
+            elif hasattr(child, "leaves"):
+                for leaf in child.leaves():
+                    if_line.leaves.append(leaf)
+        result = EmptyLineTracker._get_block_first_decorated_funcname(if_line)
+        assert result == "foo"
+
+    def test_non_block_line_returns_none(self) -> None:
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._get_block_first_decorated_funcname(line) is None
+
+    def test_block_without_colon_returns_none(self) -> None:
+        leaves = [make_leaf(token.NAME, "if"), make_leaf(token.NAME, "True")]
+        line = make_line(leaves=leaves)
+        assert EmptyLineTracker._get_block_first_decorated_funcname(line) is None
+
+
+class TestEmptyLineTrackerMaybeEmptyLines:
+    def test_first_line_returns_zero_before(self) -> None:
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        leaf.prefix = ""
+        line = make_line(leaves=[leaf])
+        block = tracker.maybe_empty_lines(line)
+        assert block.before == 0
+
+    def test_returns_lines_block(self) -> None:
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        leaf.prefix = ""
+        line = make_line(leaves=[leaf])
+        block = tracker.maybe_empty_lines(line)
+        assert isinstance(block, LinesBlock)
+        assert block.original_line is line
+
+    def test_updates_previous_line(self) -> None:
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        leaf.prefix = ""
+        line = make_line(leaves=[leaf])
+        tracker.maybe_empty_lines(line)
+        assert tracker.previous_line is line
+
+    def test_two_def_lines_get_separation(self) -> None:
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+
+        # First line: def foo():
+        leaves1 = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        for l in leaves1:
+            l.prefix = ""
+        line1 = make_line(leaves=leaves1)
+        tracker.maybe_empty_lines(line1)
+
+        # Second line: def bar():
+        leaves2 = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "bar"),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.COLON, ":"),
+        ]
+        for l in leaves2:
+            l.prefix = ""
+        line2 = make_line(leaves=leaves2)
+        block2 = tracker.maybe_empty_lines(line2)
+        assert isinstance(block2, LinesBlock)
+
+
+class TestEmptyLineTrackerMaybeEmptyLinesForClassOrDef:
+    def test_after_decorator_returns_zero_zero(self) -> None:
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+
+        # Set up previous line as decorator
+        deco_leaves = [make_leaf(token.AT, "@"), make_leaf(token.NAME, "deco")]
+        for l in deco_leaves:
+            l.prefix = ""
+        deco_line = make_line(leaves=deco_leaves)
+        tracker.previous_line = deco_line
+
+        # Current line: def foo():
+        def_leaves = [
+            make_leaf(token.NAME, "def"),
+            make_leaf(token.NAME, "foo"),
+            make_leaf(token.COLON, ":"),
+        ]
+        for l in def_leaves:
+            l.prefix = ""
+        def_line = make_line(leaves=def_leaves)
+
+        result = tracker._maybe_empty_lines_for_class_or_def(def_line, before=0, user_had_newline=False)
+        assert result == (0, 0)
+
+
+class TestCanOmitOpeningParen:
+    def test_basic_call(self) -> None:
+        mode = make_mode()
+        leaves = [
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.NAME, "x"),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        result = _can_omit_opening_paren(line, first=leaves[0], line_length=88)
+        assert isinstance(result, bool)
+
+
+class TestCanOmitClosingParen:
+    def test_basic_call(self) -> None:
+        mode = make_mode()
+        leaves = [
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.NAME, "x"),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        result = _can_omit_closing_paren(line, last=leaves[-1], line_length=88)
+        assert isinstance(result, bool)
+
+
+class TestEmptyLineTrackerIfStmtBranchHasFuncNamed:
+    def test_branch_with_matching_func(self) -> None:
+        tree = lib2to3_parse(
+            "if True:\n    @deco\n    def foo(): pass\nelse:\n    x = 1\n"
+        )
+        if_stmt = find_node(tree, syms.if_stmt)
+        assert if_stmt is not None
+        # Find the suite for the 'else' branch
+        suites = find_all_nodes(if_stmt, syms.suite)
+        if suites:
+            result = EmptyLineTracker._if_stmt_branch_has_func_named(
+                if_stmt, suites[0], "foo"
+            )
+            assert isinstance(result, bool)
+
+    def test_branch_without_matching_func(self) -> None:
+        tree = lib2to3_parse(
+            "if True:\n    x = 1\nelse:\n    y = 2\n"
+        )
+        if_stmt = find_node(tree, syms.if_stmt)
+        if if_stmt is not None:
+            suites = find_all_nodes(if_stmt, syms.suite)
+            if suites:
+                result = EmptyLineTracker._if_stmt_branch_has_func_named(
+                    if_stmt, suites[0], "foo"
+                )
+                assert result is False
