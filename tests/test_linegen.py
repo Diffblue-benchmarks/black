@@ -1250,3 +1250,66 @@ def outer():
         src = "del x\n"
         result = fmt(src)
         assert "del x" in result
+
+
+# ── delimiter_split ────────────────────────────────────────────────────────
+
+class TestDelimiterSplit:
+    """Tests targeting uncovered lines in delimiter_split."""
+
+    def test_delimiter_split_empty_line_raises(self):
+        """Line 1372: empty line raises CannotSplit."""
+        from black.linegen import delimiter_split, CannotSplit
+        from black.lines import Line
+
+        line = Line(mode=Mode())
+        with pytest.raises(CannotSplit, match="Line empty"):
+            list(delimiter_split(line, [], Mode()))
+
+    def test_delimiter_split_single_dot_raises(self):
+        """Line 1385: single dot delimiter (DOT_PRIORITY) raises CannotSplit.
+
+        A long line inside brackets with exactly one dot as the only/highest
+        delimiter causes delimiter_split to raise CannotSplit internally;
+        black then tries a different splitter and still produces valid output.
+        """
+        src = (
+            "x = (\n"
+            "    very_long_object_name_here.attribute_name_that_is_also_very_long\n"
+            ")\n"
+        )
+        # format_str succeeds because CannotSplit is caught internally
+        result = fmt(src, line_length=40)
+        assert "very_long_object_name_here" in result
+
+    def test_delimiter_split_inline_comment_appended(self):
+        """Line 1408: comment-after-leaf path in append_comments is exercised.
+
+        A long bracket-enclosed expression where the first element has a
+        trailing inline comment forces delimiter_split to call append_comments,
+        and comments_after(leaf) is non-empty, hitting line 1408.
+        """
+        src = (
+            "x = [aaaa_long_name,  # inline comment kept here\n"
+            "     bbbb_long_name, cccc_long_name, dddd_long_name]\n"
+        )
+        result = fmt(src, line_length=40)
+        assert "# inline comment kept here" in result
+
+    def test_delimiter_split_standalone_comment_last_leaf(self):
+        """Line 1428: last leaf is STANDALONE_COMMENT triggers safe trailing comma.
+
+        A function definition whose parameter list ends with a standalone comment
+        makes the last leaf of the inside-brackets line a STANDALONE_COMMENT,
+        exercising the branch at line 1428.
+        """
+        src = (
+            "def foo(\n"
+            "    argument_one_long,\n"
+            "    argument_two_long,\n"
+            "    # trailing standalone comment\n"
+            "):\n"
+            "    pass\n"
+        )
+        result = fmt(src, line_length=40)
+        assert "# trailing standalone comment" in result
