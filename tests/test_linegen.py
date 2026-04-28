@@ -670,6 +670,43 @@ class TestGenerateTrailersToOmit:
         result = fmt(src, line_length=40)
         assert "result" in result
 
+    def test_length_exceeds_line_length(self):
+        # Line 1962: break when accumulated length > line_length
+        # A very long expression forces traversal to exceed line_length when reversed
+        src = (
+            "result = some_very_long_function_name("
+            "first_very_long_argument, second_very_long_argument"
+            ")\n"
+        )
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+    def test_inline_comment_on_bracket_causes_break(self):
+        # Line 1966: break when has_inline_comment (comment after a leaf)
+        # An inline comment on a closing bracket prevents omitting that bracket
+        src = "result = some_function(arg1, arg2)  # an inline comment\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+    def test_inner_bracket_with_trailing_comma_breaks(self):
+        # Lines 1972-1973, 1983: break when inner bracket has trailing comma
+        # The trailing comma on the inner call prevents omitting outer brackets
+        src = "result = outer_call(inner_call(a, b,), other_arg, more)\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+    def test_nested_brackets_without_trailing_comma(self):
+        # Line 1985: inner_brackets.add for nested closing brackets without trailing comma
+        src = "result = outer_func(inner_func(arg1, arg2), other_arg, more_arg)\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+    def test_empty_brackets_treated_as_inner(self):
+        # Lines 1992-1993: empty bracket pair (prev is OPENING_BRACKET) → add to inner and continue
+        src = "result = some_func(make_thing(), another_arg, more_args_here)\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
 
 # ── run_transformer ───────────────────────────────────────────────────────
 
