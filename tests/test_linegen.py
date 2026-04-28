@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import Mock, patch
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise, _prefer_split_rhs_oop_over_rhs, _maybe_split_omitting_optional_parens
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise, _prefer_split_rhs_oop_over_rhs, _maybe_split_omitting_optional_parens, left_hand_split
 from black.lines import Line
 from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
@@ -553,6 +553,42 @@ class TestLeftHandSplit:
         src = "result = some_function(very_long_argument_one, very_long_argument_two)\n"
         result = fmt(src, line_length=40)
         assert "some_function(" in result
+
+    def test_no_brackets_raises_cannot_split(self):
+        # Line 921: CannotSplit raised when no matching bracket or tail found
+        mode = Mode()
+        line = Line(mode=mode)
+        line.leaves.append(Leaf(token.NAME, "x"))
+        line.leaves.append(Leaf(token.NAME, "y"))
+
+        with pytest.raises(CannotSplit, match="No brackets found"):
+            list(left_hand_split(line, _features=[], mode=mode))
+
+    def test_type_param_simple_triggers_depth_tracking(self):
+        # Lines 892, 896-897: LSQB at index 2 is a type param; depth incremented
+        # and decremented when iterating over RSQB with leaf_type=LPAR
+        src = (
+            "def foo[T]("
+            "very_long_argument_one: T, very_long_argument_two: T, "
+            "very_long_argument_three: T"
+            ") -> T: pass\n"
+        )
+        result = fmt(src, line_length=40, target_versions={TargetVersion.PY313})
+        assert "def foo" in result
+        assert "very_long_argument_one" in result
+
+    def test_type_param_nested_brackets_triggers_depth_increment(self):
+        # Lines 894-895: nested LSQB inside type param increases depth
+        # Lines 896-897: nested RSQB inside type param decreases depth
+        src = (
+            "def foo[T: list[int]]("
+            "very_long_argument_one: T, very_long_argument_two: T, "
+            "very_long_argument_three: T"
+            ") -> T: pass\n"
+        )
+        result = fmt(src, line_length=40, target_versions={TargetVersion.PY313})
+        assert "def foo" in result
+        assert "very_long_argument_one" in result
 
 
 # ── right_hand_split ───────────────────────────────────────────────────────
