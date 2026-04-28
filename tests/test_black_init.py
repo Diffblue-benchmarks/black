@@ -281,6 +281,65 @@ class TestFormatStdinToStdout:
         )
         # Just ensure no exception raised
 
+    def test_content_none_reads_from_stdin(self, capsys) -> None:
+        # Line 1042: when content is None, read from sys.stdin.buffer
+        mode = Mode()
+        stdin_bytes = b"x = 1\n"
+        with patch("sys.stdin") as mock_stdin:
+            mock_stdin.buffer.read.return_value = stdin_bytes
+            result = format_stdin_to_stdout(
+                fast=True, content=None, write_back=WriteBack.NO, mode=mode
+            )
+        assert result is False  # "x = 1\n" is already formatted
+
+    def test_content_none_reads_and_formats_from_stdin(self, capsys) -> None:
+        # Line 1042: when content is None, read unformatted code from sys.stdin.buffer
+        mode = Mode()
+        stdin_bytes = b"x=1\n"
+        with patch("sys.stdin") as mock_stdin:
+            mock_stdin.buffer.read.return_value = stdin_bytes
+            result = format_stdin_to_stdout(
+                fast=True, content=None, write_back=WriteBack.NO, mode=mode
+            )
+        assert result is True  # "x=1\n" gets reformatted
+
+    def test_write_back_yes_appends_newline_when_missing(self, capsys) -> None:
+        # Line 1061: dst += newline when dst doesn't end with newline/carriage return
+        mode = Mode()
+        from black.report import NothingChanged
+        # Mock format_file_contents to raise NothingChanged so dst stays as src (no trailing newline)
+        with patch("black.format_file_contents", side_effect=NothingChanged):
+            format_stdin_to_stdout(
+                fast=True, content="x = 1", write_back=WriteBack.YES, mode=mode
+            )
+        captured = capsys.readouterr()
+        # The output should end with a newline because line 1061 adds it
+        assert captured.out.endswith("\n")
+
+    def test_write_back_diff(self, capsys) -> None:
+        # Lines 1064-1067: write_back == WriteBack.DIFF writes a unified diff to stdout
+        mode = Mode()
+        result = format_stdin_to_stdout(
+            fast=True, content="x=1\n", write_back=WriteBack.DIFF, mode=mode
+        )
+        assert result is True
+        captured = capsys.readouterr()
+        # Diff output should contain STDIN and STDOUT markers
+        assert "STDIN" in captured.out
+        assert "STDOUT" in captured.out
+
+    def test_write_back_color_diff(self, capsys) -> None:
+        # Lines 1068-1070: write_back == WriteBack.COLOR_DIFF writes colored diff
+        mode = Mode()
+        result = format_stdin_to_stdout(
+            fast=True, content="x=1\n", write_back=WriteBack.COLOR_DIFF, mode=mode
+        )
+        assert result is True
+        captured = capsys.readouterr()
+        # Color diff output should still contain STDIN and STDOUT markers
+        assert "STDIN" in captured.out
+        assert "STDOUT" in captured.out
+
 
 class TestCheckStabilityAndEquivalence:
     def test_equivalent_and_stable(self) -> None:
