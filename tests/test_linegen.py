@@ -271,6 +271,49 @@ class TestVisitSimpleStmt:
         result = fmt(src)
         assert "x = -1" in result
 
+    def test_arith_like_expression_statement(self):
+        # Exercises line 315: wrap_in_parentheses called for arith_like child
+        # at start of simple_stmt (prev_type is None and is_arith_like(child))
+        src = "a + b\n"
+        result = fmt(src)
+        assert result  # formatting completes without error
+
+    def test_arith_like_shift_expression_statement(self):
+        # Exercises line 315: shift_expr is also arith_like
+        src = "a << b\n"
+        result = fmt(src)
+        assert result
+
+    def test_arith_like_after_semicolon(self):
+        # Exercises line 315: arith_like child after SEMI (prev_type == token.SEMI)
+        src = "x = 1; a + b\n"
+        result = fmt(src)
+        # black splits semicolons into separate lines
+        assert "x = 1" in result
+        assert "a + b" in result
+
+    def test_stub_suite_simple_stmt_prefix_cleared(self):
+        # Exercises lines 328-330: simple_stmt whose parent is a stub suite
+        # (node.parent exists, not in STATEMENT, but is_stub_suite is True)
+        src = "def foo():\n    ...\n"
+        result = fmt(src)
+        # black collapses stub bodies to single-line form
+        assert "def foo(): ..." in result
+
+    def test_stub_suite_class_method(self):
+        # Exercises lines 328-330: stub body inside a class method
+        src = "class Foo:\n    def bar(self):\n        ...\n"
+        result = fmt(src)
+        assert "def bar(self): ..." in result
+
+    def test_stub_suite_with_pass(self):
+        # Exercises lines 328-330 indirectly for pass stubs: is_stub_body checks ...
+        # pass is not a stub body so this goes to the else path instead
+        src = "def foo():\n    pass\n"
+        result = fmt(src)
+        assert "def foo():" in result
+        assert "pass" in result
+
 
 # ── LineGenerator.visit_async_stmt ─────────────────────────────────────────
 
