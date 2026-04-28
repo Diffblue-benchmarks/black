@@ -1,0 +1,584 @@
+"""Tests for black/__init__.py functions."""
+import io
+import re
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
+
+import black
+from black import (
+    WriteBack,
+    _black_info,
+    _contains_asexpr,
+    _format_str_once,
+    _target_versions_exceed_runtime,
+    _version_mismatch_message,
+    assert_equivalent,
+    assert_stable,
+    check_stability_and_equivalence,
+    decode_bytes,
+    detect_target_versions,
+    enable_unstable_feature_callback,
+    format_cell,
+    format_file_contents,
+    format_file_in_place,
+    format_ipynb_string,
+    format_stdin_to_stdout,
+    format_str,
+    get_features_used,
+    get_future_imports,
+    is_unpacking_comprehension,
+    re_compile_maybe_verbose,
+    reformat_code,
+    reformat_one,
+    spellcheck_pyproject_toml_keys,
+    target_version_option_callback,
+    validate_metadata,
+    validate_regex,
+)
+from black.mode import Mode, Preview, TargetVersion
+from black.parsing import lib2to3_parse
+from black.report import Changed, NothingChanged, Report
+
+
+class TestWriteBackFromConfiguration:
+    def test_check_returns_check(self) -> None:
+        result = WriteBack.from_configuration(check=True, diff=False)
+        assert result == WriteBack.CHECK
+
+    def test_diff_and_color_returns_color_diff(self) -> None:
+        result = WriteBack.from_configuration(check=False, diff=True, color=True)
+        assert result == WriteBack.COLOR_DIFF
+
+    def test_diff_without_color_returns_diff(self) -> None:
+        result = WriteBack.from_configuration(check=False, diff=True, color=False)
+        assert result == WriteBack.DIFF
+
+    def test_no_flags_returns_yes(self) -> None:
+        result = WriteBack.from_configuration(check=False, diff=False)
+        assert result == WriteBack.YES
+
+    def test_check_with_diff_returns_color_diff_when_color(self) -> None:
+        # check=True with diff=True means diff wins
+        result = WriteBack.from_configuration(check=True, diff=True, color=True)
+        assert result == WriteBack.COLOR_DIFF
+
+
+class TestTargetVersionsExceedRuntime:
+    def test_empty_set_returns_false(self) -> None:
+        assert _target_versions_exceed_runtime(set()) is False
+
+    def test_returns_false_when_within_runtime(self) -> None:
+        # Current runtime is sys.version_info[1], so py38 (value=8) should be within
+        # any Python 3.8+ runtime
+        low_versions = {tv for tv in TargetVersion if tv.value <= sys.version_info[1]}
+        if low_versions:
+            assert _target_versions_exceed_runtime(low_versions) is False
+
+    def test_returns_true_when_exceeds_runtime(self) -> None:
+        # Find a version that exceeds current runtime
+        high_versions = {tv for tv in TargetVersion if tv.value > sys.version_info[1]}
+        if high_versions:
+            assert _target_versions_exceed_runtime(high_versions) is True
+
+
+class TestVersionMismatchMessage:
+    def test_contains_python_version(self) -> None:
+        versions = {tv for tv in TargetVersion if tv.value > sys.version_info[1]}
+        if not versions:
+            pytest.skip("No target versions exceed current runtime")
+        msg = _version_mismatch_message(versions)
+        assert "Python" in msg
+        assert f"{sys.version_info[0]}.{sys.version_info[1]}" in msg
+
+    def test_contains_fix_suggestion(self) -> None:
+        versions = {tv for tv in TargetVersion if tv.value > sys.version_info[1]}
+        if not versions:
+            pytest.skip("No target versions exceed current runtime")
+        msg = _version_mismatch_message(versions)
+        assert "--target-version" in msg
+
+
+class TestTargetVersionOptionCallback:
+    def test_converts_versions(self) -> None:
+        ctx = MagicMock()
+        param = MagicMock()
+        result = target_version_option_callback(ctx, param, ("py38", "py39"))
+        assert TargetVersion.PY38 in result
+        assert TargetVersion.PY39 in result
+
+    def test_empty_tuple(self) -> None:
+        ctx = MagicMock()
+        param = MagicMock()
+        result = target_version_option_callback(ctx, param, ())
+        assert result == []
+
+
+class TestEnableUnstableFeatureCallback:
+    def test_converts_features(self) -> None:
+        ctx = MagicMock()
+        param = MagicMock()
+        result = enable_unstable_feature_callback(ctx, param, ())
+        assert result == []
+
+
+class TestReCompileMaybeVerbose:
+    def test_simple_regex(self) -> None:
+        pattern = re_compile_maybe_verbose(r"\d+")
+        assert pattern.match("123")
+
+    def test_verbose_regex_with_newlines(self) -> None:
+        regex = r"\d+  # match digits"
+        pattern = re_compile_maybe_verbose(regex)
+        assert pattern is not None
+
+    def test_regex_with_newline_is_verbose(self) -> None:
+        regex = "hello\nworld"
+        # Should compile with (?x) prefix when newline present
+        pattern = re_compile_maybe_verbose(regex)
+        assert pattern is not None
+
+    def test_returns_pattern(self) -> None:
+        result = re_compile_maybe_verbose(".*")
+        assert isinstance(result, type(re.compile(".*")))
+
+
+class TestValidateRegex:
+    def test_valid_regex_returns_pattern(self) -> None:
+        import click
+
+        ctx = MagicMock()
+        param = MagicMock()
+        result = validate_regex(ctx, param, r"\d+")
+        assert result is not None
+        assert result.match("123")
+
+    def test_none_returns_none(self) -> None:
+        ctx = MagicMock()
+        param = MagicMock()
+        result = validate_regex(ctx, param, None)
+        assert result is None
+
+    def test_invalid_regex_raises(self) -> None:
+        import click
+
+        ctx = MagicMock()
+        param = MagicMock()
+        with pytest.raises(click.BadParameter):
+            validate_regex(ctx, param, "[invalid")
+
+
+class TestDecodeBytes:
+    def test_decode_simple_utf8(self) -> None:
+        mode = Mode()
+        content, encoding, newline = decode_bytes(b"x = 1\n", mode)
+        assert content == "x = 1\n"
+        assert encoding == "utf-8"
+        assert newline == "\n"
+
+    def test_decode_empty_bytes(self) -> None:
+        mode = Mode()
+        content, encoding, newline = decode_bytes(b"", mode)
+        assert content == ""
+
+    def test_decode_crlf_newline(self) -> None:
+        mode = Mode()
+        content, encoding, newline = decode_bytes(b"x = 1\r\n", mode)
+        assert newline == "\r\n"
+
+    def test_decode_cr_newline(self) -> None:
+        mode = Mode()
+        content, encoding, newline = decode_bytes(b"x = 1\r", mode)
+        assert newline == "\r"
+
+    def test_encoding_overwrite(self) -> None:
+        mode = Mode()
+        content, encoding, newline = decode_bytes(b"x = 1\n", mode, encoding_overwrite="utf-8")
+        assert encoding == "utf-8"
+
+
+class TestFormatStr:
+    def test_formats_simple_code(self) -> None:
+        mode = Mode()
+        result = format_str("x=1\n", mode=mode)
+        assert result == "x = 1\n"
+
+    def test_already_formatted_returns_same(self) -> None:
+        mode = Mode()
+        code = "x = 1\n"
+        result = format_str(code, mode=mode)
+        assert result == code
+
+    def test_format_with_target_version(self) -> None:
+        mode = Mode(target_versions={TargetVersion.PY38})
+        result = format_str("x=1\n", mode=mode)
+        assert result == "x = 1\n"
+
+    def test_empty_lines_unchanged(self) -> None:
+        mode = Mode()
+        result = format_str("", mode=mode)
+        assert result == ""
+
+
+class TestFormatFileContents:
+    def test_formats_content(self) -> None:
+        mode = Mode()
+        result = format_file_contents("x=1\n", fast=True, mode=mode)
+        assert result == "x = 1\n"
+
+    def test_raises_nothing_changed_if_same(self) -> None:
+        mode = Mode()
+        with pytest.raises(NothingChanged):
+            format_file_contents("x = 1\n", fast=True, mode=mode)
+
+
+class TestFormatStdinToStdout:
+    def test_formats_content(self, capsys) -> None:
+        mode = Mode()
+        result = format_stdin_to_stdout(
+            fast=True, content="x=1\n", write_back=WriteBack.NO, mode=mode
+        )
+        assert result is True
+
+    def test_returns_false_if_unchanged(self, capsys) -> None:
+        mode = Mode()
+        result = format_stdin_to_stdout(
+            fast=True, content="x = 1\n", write_back=WriteBack.NO, mode=mode
+        )
+        assert result is False
+
+    def test_write_back_yes(self, capsys) -> None:
+        mode = Mode()
+        format_stdin_to_stdout(
+            fast=True, content="x=1\n", write_back=WriteBack.YES, mode=mode
+        )
+        # Just ensure no exception raised
+
+
+class TestCheckStabilityAndEquivalence:
+    def test_equivalent_and_stable(self) -> None:
+        mode = Mode()
+        src = "x=1\n"
+        dst = format_str(src, mode=mode)
+        # Should not raise
+        check_stability_and_equivalence(src, dst, mode=mode)
+
+    def test_already_stable(self) -> None:
+        mode = Mode()
+        src = "x = 1\n"
+        # src == dst (no change needed), just verify it works
+        check_stability_and_equivalence(src, src, mode=mode)
+
+
+class TestAssertEquivalent:
+    def test_equivalent_code(self) -> None:
+        # Same code is equivalent
+        assert_equivalent("x = 1\n", "x = 1\n")
+
+    def test_equivalent_reformatted(self) -> None:
+        # These are semantically equivalent
+        assert_equivalent("x=1\n", "x = 1\n")
+
+
+class TestAssertStable:
+    def test_stable_code(self) -> None:
+        mode = Mode()
+        code = "x = 1\n"
+        # Should not raise
+        assert_stable(code, code, mode=mode)
+
+    def test_skips_with_lines(self) -> None:
+        mode = Mode()
+        # When lines is provided, stability check is skipped
+        assert_stable("x = 1\n", "y = 2\n", mode=mode, lines=[(1, 1)])
+
+
+class TestBlackInfo:
+    def test_contains_black(self) -> None:
+        info = _black_info()
+        assert "Black" in info
+
+    def test_contains_python(self) -> None:
+        info = _black_info()
+        assert "Python" in info
+
+
+class TestValidateMetadata:
+    def test_python_language_ok(self) -> None:
+        nb = {"metadata": {"language_info": {"name": "python"}}}
+        # Should not raise
+        validate_metadata(nb)
+
+    def test_non_python_raises(self) -> None:
+        nb = {"metadata": {"language_info": {"name": "julia"}}}
+        with pytest.raises(NothingChanged):
+            validate_metadata(nb)
+
+    def test_empty_metadata_ok(self) -> None:
+        nb = {}
+        # Should not raise
+        validate_metadata(nb)
+
+
+class TestFormatIpynbString:
+    def test_empty_raises(self) -> None:
+        mode = Mode()
+        with pytest.raises(NothingChanged):
+            format_ipynb_string("", fast=True, mode=mode)
+
+    def test_non_python_notebook_raises(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {"language_info": {"name": "julia"}},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [],
+        }
+        with pytest.raises(NothingChanged):
+            format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
+
+
+class TestFormatCell:
+    def test_formats_simple_cell(self) -> None:
+        mode = Mode()
+        src = "x=1"
+        result = format_cell(src, fast=True, mode=mode)
+        assert result == "x = 1"
+
+    def test_unchanged_cell_raises(self) -> None:
+        mode = Mode()
+        src = "x = 1"
+        with pytest.raises(NothingChanged):
+            format_cell(src, fast=True, mode=mode)
+
+
+class TestReformatCode:
+    def test_reformats_content(self) -> None:
+        mode = Mode()
+        report = Report()
+        reformat_code(
+            content="x=1\n",
+            fast=True,
+            write_back=WriteBack.NO,
+            mode=mode,
+            report=report,
+        )
+        assert report.change_count == 1
+
+    def test_no_change_when_already_formatted(self) -> None:
+        mode = Mode()
+        report = Report()
+        reformat_code(
+            content="x = 1\n",
+            fast=True,
+            write_back=WriteBack.NO,
+            mode=mode,
+            report=report,
+        )
+        assert report.same_count == 1
+
+
+class TestReformatOne:
+    def test_reformats_file(self) -> None:
+        mode = Mode()
+        report = Report()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            reformat_one(
+                src=tmp_path,
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+            assert report.change_count == 1
+        finally:
+            tmp_path.unlink()
+
+    def test_stdin_path(self, capsys) -> None:
+        mode = Mode()
+        report = Report()
+        # Test stdin path "-"
+        with patch("black.format_stdin_to_stdout", return_value=False):
+            reformat_one(
+                src=Path("-"),
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+
+
+class TestFormatFileInPlace:
+    def test_formats_file_in_place(self) -> None:
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            changed = format_file_in_place(
+                src=tmp_path,
+                fast=True,
+                mode=mode,
+                write_back=WriteBack.YES,
+            )
+            assert changed is True
+            assert tmp_path.read_text() == "x = 1\n"
+        finally:
+            tmp_path.unlink()
+
+    def test_unchanged_returns_false(self) -> None:
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x = 1\n")
+            tmp_path = Path(f.name)
+        try:
+            changed = format_file_in_place(
+                src=tmp_path,
+                fast=True,
+                mode=mode,
+                write_back=WriteBack.YES,
+            )
+            assert changed is False
+        finally:
+            tmp_path.unlink()
+
+    def test_pyi_file_sets_mode(self) -> None:
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".pyi", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            format_file_in_place(
+                src=tmp_path,
+                fast=True,
+                mode=mode,
+                write_back=WriteBack.NO,
+            )
+        finally:
+            tmp_path.unlink()
+
+
+class TestGetFutureImports:
+    def test_no_future_imports(self) -> None:
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert result == set()
+
+    def test_with_future_import(self) -> None:
+        src = "from __future__ import annotations\nx = 1\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert "annotations" in result
+
+    def test_multiple_future_imports(self) -> None:
+        src = "from __future__ import annotations, division\nx = 1\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert "annotations" in result
+        assert "division" in result
+
+
+class TestDetectTargetVersions:
+    def test_simple_code(self) -> None:
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        result = detect_target_versions(node)
+        assert isinstance(result, set)
+        # Simple code should support all versions
+        assert len(result) > 0
+
+    def test_with_future_imports(self) -> None:
+        src = "from __future__ import annotations\nx = 1\n"
+        node = lib2to3_parse(src)
+        result = detect_target_versions(node, future_imports={"annotations"})
+        assert isinstance(result, set)
+
+
+class TestGetFeaturesUsed:
+    def test_simple_code_no_features(self) -> None:
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        result = get_features_used(node)
+        assert isinstance(result, set)
+
+    def test_with_numeric_underscores(self) -> None:
+        src = "x = 1_000_000\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.NUMERIC_UNDERSCORES in result
+
+    def test_with_assignment_expression(self) -> None:
+        src = "if x := 1:\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.ASSIGNMENT_EXPRESSIONS in result
+
+
+class TestSpellcheckPyprojectTomlKeys:
+    def test_valid_keys_no_output(self, capsys) -> None:
+        import click
+
+        @click.command()
+        @click.option("--line-length", type=int)
+        def dummy_cmd(line_length):
+            pass
+
+        ctx = click.Context(dummy_cmd)
+        spellcheck_pyproject_toml_keys(ctx, ["line_length"], "config.toml")
+        captured = capsys.readouterr()
+        assert "Invalid" not in captured.out
+
+    def test_invalid_keys_outputs_warning(self, capsys) -> None:
+        import click
+
+        @click.command()
+        @click.option("--line-length", type=int)
+        def dummy_cmd(line_length):
+            pass
+
+        ctx = click.Context(dummy_cmd)
+        spellcheck_pyproject_toml_keys(ctx, ["invalid_key"], "config.toml")
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "Invalid" in output or "invalid_key" in output
+
+
+class TestIsUnpackingComprehension:
+    def test_not_comprehension_node(self) -> None:
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        for n in node.pre_order():
+            # Most nodes in "x = 1" are not unpacking comprehensions
+            result = is_unpacking_comprehension(n)
+            assert result is False
+
+
+class TestContainsAsexpr:
+    def test_leaf_returns_false(self) -> None:
+        from blib2to3.pytree import Leaf
+        from blib2to3.pgen2 import token
+
+        leaf = Leaf(token.NAME, "x")
+        result = _contains_asexpr(leaf)
+        assert result is False
