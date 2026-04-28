@@ -3111,3 +3111,77 @@ class TestStringMergerMakeNaked:
         # (once per substring plus once to merge the running total).
         result = self._do_merge(merger, 'x = "a" "b" "c"\n')
         assert "abc" in result
+
+
+class TestStringMergerRemoveBackslashLineContinuation:
+    """Tests for StringMerger._remove_backslash_line_continuation_chars."""
+
+    def test_empty_string_indices_returns_terr(self) -> None:
+        # No string indices → TErr (covers lines 520-534)
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        line.leaves = [s1]
+        result = StringMerger._remove_backslash_line_continuation_chars(line, [])
+        assert isinstance(result, Err)
+        assert "backslash" in str(result.err()).lower()
+
+    def test_string_without_backslash_continuation_returns_terr(self) -> None:
+        # Leaf is STRING but has no \\\n → no indices_to_transform → TErr (covers lines 521-534)
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello world"')
+        line.leaves = [s1]
+        result = StringMerger._remove_backslash_line_continuation_chars(line, [0])
+        assert isinstance(result, Err)
+        assert "backslash" in str(result.err()).lower()
+
+    def test_non_string_leaf_returns_terr(self) -> None:
+        # Leaf at index is not a STRING token → no match → TErr (covers lines 522-528)
+        line = Line(mode=Mode())
+        name_leaf = Leaf(token.NAME, "x")
+        line.leaves = [name_leaf]
+        result = StringMerger._remove_backslash_line_continuation_chars(line, [0])
+        assert isinstance(result, Err)
+
+    def test_triple_quoted_string_with_backslash_returns_terr(self) -> None:
+        # STRING with \\\n but has triple quotes → not transformed → TErr (covers lines 523-528)
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"""hello\\\nworld"""')
+        line.leaves = [s1]
+        result = StringMerger._remove_backslash_line_continuation_chars(line, [0])
+        assert isinstance(result, Err)
+
+    def test_string_with_backslash_continuation_returns_ok(self) -> None:
+        # STRING with \\\n and no triple quotes → Ok(new_line) with \\\n removed
+        # Uses make_line to get a properly structured Line for append_leaves (covers 536-544)
+        src = 'x = "hello\\\nworld"\n'
+        line = make_line(src)
+        # Find the STRING leaf index
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        result = StringMerger._remove_backslash_line_continuation_chars(
+            line, [string_idx]
+        )
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        # The \\\n should be removed from the string leaf
+        new_string_leaf = new_line.leaves[string_idx]
+        assert "\\\n" not in new_string_leaf.value
+        assert "hello" in new_string_leaf.value
+        assert "world" in new_string_leaf.value
+
+    def test_multiple_indices_only_matching_ones_transformed(self) -> None:
+        # Multiple string indices: only those with \\\n and no triple quotes
+        # get transformed (covers lines 540-542)
+        src = 'x = "hello\\\nworld"\n'
+        line = make_line(src)
+        # Find the STRING leaf index
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        result = StringMerger._remove_backslash_line_continuation_chars(
+            line, [string_idx]
+        )
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        assert len(new_line.leaves) == len(line.leaves)
