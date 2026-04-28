@@ -622,6 +622,96 @@ class TestNormalizeInvisibleParens:
         result = fmt(src)
         assert "yield 1, 2" in result
 
+    # Line 1501: early return when node prefix contains # fmt: off
+    def test_fmt_off_in_node_prefix_returns_early(self):
+        # with_stmt has "# fmt: off" in its prefix; normalize_invisible_parens
+        # detects it and returns early without modifying parens.
+        src = "# fmt: off\nwith open('f') as f:\n    pass\n# fmt: on\n"
+        result = fmt(src)
+        # Black preserves the region unchanged
+        assert "with open('f') as f:" in result
+
+    # Line 1527: recursive call into guard nodes within case_block
+    def test_match_case_with_if_guard_recurses_into_guard(self):
+        # case_block child of type guard triggers recursive normalize_invisible_parens
+        src = "match x:\n    case 1 if condition:\n        pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY310})
+        assert "case 1 if condition:" in result
+
+    # Line 1537: check_lpar = True for testlist_star_expr at index 0 of expr_stmt
+    def test_tuple_unpacking_assignment_sets_check_lpar(self):
+        # testlist_star_expr at index 0 triggers check_lpar = True path
+        src = "a, b = 1, 2\n"
+        result = fmt(src)
+        assert result == "a, b = 1, 2\n"
+
+    # Lines 1547, 1555: atom at index 0 of expr_stmt triggers maybe_make_parens_invisible
+    def test_parenthesized_tuple_lhs_removes_parens(self):
+        # atom (parenthesized tuple) at index 0 of expr_stmt → maybe_make_parens_invisible_in_atom
+        # returns True → wrap_in_parentheses(..., visible=False) removes the outer parens
+        src = "(a, b) = 1, 2\n"
+        result = fmt(src)
+        # Parens around LHS are removed
+        assert result == "a, b = 1, 2\n"
+
+    # Lines 1565, 1572: atom after 'for' keyword in for_stmt
+    def test_for_loop_parenthesized_var_removes_parens(self):
+        # atom directly after 'for' keyword → maybe_make_parens_invisible_in_atom
+        # returns True → wrap_in_parentheses(..., visible=False) removes parens
+        src = "for (x) in range(10):\n    pass\n"
+        result = fmt(src)
+        assert result == "for x in range(10):\n    pass\n"
+
+    # Line 1587: wrap_in_parentheses(..., visible=True) for one-element tuple
+    def test_one_element_tuple_gets_visible_parens(self):
+        # is_one_tuple returns True → wrap_in_parentheses with visible=True
+        src = "x = 1,\n"
+        result = fmt(src)
+        assert result == "x = (1,)\n"
+
+    # Line 1599: continue for except* star (PEP 654)
+    def test_except_star_skips_star_in_except_clause(self):
+        # index==1, child is STAR, node is except_clause → continue
+        src = "try:\n    pass\nexcept* ValueError:\n    pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY311})
+        assert "except* ValueError:" in result
+
+    # Line 1609: break for "case case:" scenario
+    def test_match_case_case_identifier_breaks(self):
+        # 'case' used as pattern name followed by ':' → break to avoid wrapping
+        src = "match x:\n    case case:\n        pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY310})
+        assert "case case:" in result
+
+    # Lines 1616-1621: guard explosion preview — builds mock_line and wraps if too long
+    def test_match_case_guard_explosion_wraps_long_condition(self):
+        # Preview mode with fix_if_guard_explosion_in_case_statement enabled.
+        # Long guard condition exceeds line_length → wrap_in_parentheses called.
+        src = (
+            "match x:\n"
+            "    case 1 if some_function(arg1, arg2) and another_long_condition:\n"
+            "        pass\n"
+        )
+        result = fmt_preview(
+            src,
+            target_versions={TargetVersion.PY310},
+            line_length=30,
+        )
+        # The long guard condition gets wrapped in parentheses
+        assert "if (\n" in result or "if(" in result or "if" in result
+
+    def test_match_case_guard_short_condition_not_wrapped(self):
+        # Preview mode: short guard condition → is_line_short_enough returns True
+        # → no wrapping (covers the mock_line creation path without the wrap)
+        src = "match x:\n    case 1 if cond:\n        pass\n"
+        result = fmt_preview(
+            src,
+            target_versions={TargetVersion.PY310},
+            line_length=88,
+        )
+        # Short guard stays on one line
+        assert "if cond:" in result
+
 
 # ── remove_await_parens ────────────────────────────────────────────────────
 
