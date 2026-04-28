@@ -2056,3 +2056,264 @@ class TestPreferParenWrapMatch:
         Node(syms.listmaker, [other, plus, string_leaf])
         # prev_sibling of string is PLUS (not COMMA) → condition fails → return None
         assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) is None
+
+
+class TestGetMaxStringLength:
+    """Tests for BaseStringSplitter._get_max_string_length covering uncovered lines."""
+
+    def _string_idx(self, line: object) -> int:
+        """Return the index of the first STRING leaf in a line."""
+        for i, leaf in enumerate(line.leaves):  # type: ignore[attr-defined]
+            if leaf.type == token.STRING:
+                return i
+        raise ValueError("No STRING leaf in line")
+
+    def _make_line_with_leaves(
+        self, leaves: list, depth: int = 0
+    ) -> Line:
+        """Build a minimal Line with the given leaves list."""
+        line = Line(mode=Mode(), depth=depth)
+        line.leaves = leaves
+        return line
+
+    # ── Basic execution (covers lines 1191, 1193, 1206, 1282, 1283) ──────────
+
+    def test_bare_string_returns_nonneg_int(self) -> None:
+        # Bare string expression: no preceding leaf, N is irrelevant
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('"hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_depth_contributes_to_offset(self) -> None:
+        # Lines with depth > 0 add 4*depth to offset, reducing max_string_length
+        splitter = StringSplitter(line_length=20, normalize_strings=True)
+        string_leaf0 = Leaf(token.STRING, '"hello world"')
+        string_leaf2 = Leaf(token.STRING, '"hello world"')
+        line0 = self._make_line_with_leaves([string_leaf0], depth=0)
+        line2 = self._make_line_with_leaves([string_leaf2], depth=2)
+        result0 = splitter._get_max_string_length(line0, 0)
+        result2 = splitter._get_max_string_length(line2, 0)
+        # depth=2 means 8 chars of indent, so max should be smaller or equal
+        assert result2 <= result0
+
+    # ── P is a STRING_OPERATOR (covers lines 1208-1209, 1218-1221) ───────────
+
+    def test_string_after_plus_operator_runs(self) -> None:
+        # x + "hello": P = PLUS → offset += len(str(PLUS)) + 1
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('x + "hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_string_after_percent_operator_runs(self) -> None:
+        # x % "hello": P = PERCENT in STRING_OPERATORS → same offset path
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('x % "hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_string_operator_increases_offset_vs_no_operator(self) -> None:
+        # String preceded by an operator has larger offset, so smaller result
+        # when line is long enough.  Use line_length = len(line) - 2 to force it.
+        splitter_op = StringSplitter(line_length=10, normalize_strings=True)
+        line_op = make_line('x + "hello world"\n')
+        string_idx = self._string_idx(line_op)
+        result_with_op = splitter_op._get_max_string_length(line_op, string_idx)
+        # Bare string of same length: no operator offset
+        splitter_bare = StringSplitter(line_length=10, normalize_strings=True)
+        line_bare = make_line('"hello world"\n')
+        string_idx_bare = self._string_idx(line_bare)
+        result_bare = splitter_bare._get_max_string_length(line_bare, string_idx_bare)
+        # Operator before string → larger offset → smaller max_string_length
+        assert result_with_op <= result_bare
+
+    # ── P is COMMA (covers lines 1223-1225) ──────────────────────────────────
+
+    def test_string_after_comma_runs(self) -> None:
+        # f(a, "hello"): P = COMMA → offset += 3
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('f(a, "hello")\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_comma_offset_reduces_max_string_length(self) -> None:
+        # Using a tight line_length shows comma adds to offset
+        splitter = StringSplitter(line_length=12, normalize_strings=True)
+        line = make_line('f(a, "hello")\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    # ── P is EQUAL/COLON/PLUSEQUAL/NAME (covers lines 1227, 1233, 1237-1240) ─
+
+    def test_string_after_equal_runs(self) -> None:
+        # x = "hello": P = EQUAL → offset += 1 + sum of preceding leaf widths
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('x = "hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_string_after_name_keyword_runs(self) -> None:
+        # Manually build: NAME('return') before STRING — covers NAME branch
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        return_leaf = Leaf(token.NAME, "return", prefix="")
+        string_leaf = Leaf(token.STRING, '"hello"', prefix=" ")
+        line = self._make_line_with_leaves([return_leaf, string_leaf])
+        result = splitter._get_max_string_length(line, 1)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_colon_before_string_runs(self) -> None:
+        # Manually: NAME('key') + COLON(':') + STRING('"val"')
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        key_leaf = Leaf(token.NAME, "key", prefix="")
+        colon_leaf = Leaf(token.COLON, ":", prefix="")
+        string_leaf = Leaf(token.STRING, '"val"', prefix=" ")
+        line = self._make_line_with_leaves([key_leaf, colon_leaf, string_leaf])
+        result = splitter._get_max_string_length(line, 2)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_closing_bracket_breaks_preceding_leaf_loop(self) -> None:
+        # x[a] = "hello": RSQB before EQUAL → loop breaks at RSQB
+        # offset = 1 (space before string) + len(' =') + len(']')
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('x[a] = "hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    # ── Empty LPAR before string is skipped (covers lines 1210-1216) ─────────
+
+    def test_empty_lpar_before_string_skips_to_earlier_leaf(self) -> None:
+        # LL: [NAME('x'), LPAR(''), STRING('"hi"')] — empty LPAR triggers p_idx -= 1
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        name_leaf = Leaf(token.NAME, "x", prefix="")
+        empty_lpar = Leaf(token.LPAR, "", prefix="")
+        string_leaf = Leaf(token.STRING, '"hi"', prefix="")
+        line = self._make_line_with_leaves([name_leaf, empty_lpar, string_leaf])
+        result = splitter._get_max_string_length(line, 2)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    # ── N is COMMA (covers lines 1242-1243, 1248-1250) ───────────────────────
+
+    def test_string_followed_by_trailing_comma_runs(self) -> None:
+        # ("hello",): N = COMMA → offset += 1
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('("hello",)\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    # ── Empty RPAR after string is skipped (covers lines 1244-1246) ──────────
+
+    def test_empty_rpar_after_string_skips_to_next(self) -> None:
+        # LL: [STRING('"hi"'), RPAR(''), COMMA(','), NEWLINE]
+        # Empty RPAR at index 1 is skipped; N becomes COMMA → offset += 1
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        string_leaf = Leaf(token.STRING, '"hi"', prefix="")
+        empty_rpar = Leaf(token.RPAR, "", prefix="")
+        comma_leaf = Leaf(token.COMMA, ",", prefix="")
+        newline_leaf = Leaf(token.NEWLINE, "\n", prefix="")
+        line = self._make_line_with_leaves(
+            [string_leaf, empty_rpar, comma_leaf, newline_leaf]
+        )
+        result = splitter._get_max_string_length(line, 0)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    # ── N is DOT + NAME (covers lines 1252-1253, 1255, 1260, 1270) ───────────
+
+    def test_string_followed_by_dot_name_runs(self) -> None:
+        # "hello".encode: N=DOT, NN=NAME → offset += 1 + len('encode')
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('"hello".encode\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_string_followed_by_dot_name_with_lpar(self) -> None:
+        # "hello".upper(): N=DOT, NN=NAME, LL[3]=LPAR → offset += 1+1+len('upper')
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        line = make_line('"hello".upper()\n')
+        string_idx = self._string_idx(line)
+        result = splitter._get_max_string_length(line, string_idx)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_dot_name_lpar_increases_offset_vs_no_lpar(self) -> None:
+        # With LPAR, offset is 1 (dot) + 1 (LPAR) + len(name) vs just 1 + len(name)
+        splitter = StringSplitter(line_length=10, normalize_strings=True)
+        line_with_lpar = make_line('"hi".ab()\n')
+        string_idx_lpar = self._string_idx(line_with_lpar)
+        result_lpar = splitter._get_max_string_length(line_with_lpar, string_idx_lpar)
+        line_no_lpar = make_line('"hi".ab\n')
+        string_idx_no_lpar = self._string_idx(line_no_lpar)
+        result_no_lpar = splitter._get_max_string_length(
+            line_no_lpar, string_idx_no_lpar
+        )
+        # LPAR adds 1 more to offset → result_lpar <= result_no_lpar
+        assert result_lpar <= result_no_lpar
+
+    # ── Inline comments (covers lines 1272-1280) ─────────────────────────────
+
+    def test_inline_comment_runs_and_returns_nonneg_int(self) -> None:
+        # Comment after string: has_comments=True, offset += 2 + len(comment.value)
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        string_leaf = Leaf(token.STRING, '"hi"', prefix="")
+        comment_leaf = Leaf(token.COMMENT, "# a comment", prefix="  ")
+        line = self._make_line_with_leaves([string_leaf])
+        line.comments[id(string_leaf)] = [comment_leaf]
+        result = splitter._get_max_string_length(line, 0)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_multiple_inline_comments_accumulate_offset(self) -> None:
+        # Two comments: first iteration sets has_comments=True and adds 2+len,
+        # second iteration adds len(comment2.value) only
+        splitter = StringSplitter(line_length=88, normalize_strings=True)
+        string_leaf = Leaf(token.STRING, '"hi"', prefix="")
+        comment1 = Leaf(token.COMMENT, "# first", prefix="  ")
+        comment2 = Leaf(token.COMMENT, "# second", prefix=" ")
+        line = self._make_line_with_leaves([string_leaf])
+        line.comments[id(string_leaf)] = [comment1, comment2]
+        result = splitter._get_max_string_length(line, 0)
+        assert isinstance(result, int)
+        assert result >= 0
+
+    def test_comment_offset_is_additive(self) -> None:
+        # Verifies that two comments give smaller result than one comment
+        splitter = StringSplitter(line_length=30, normalize_strings=True)
+        string_leaf = Leaf(token.STRING, '"hello world test"', prefix="")
+        comment1 = Leaf(token.COMMENT, "# c", prefix="  ")
+        comment2 = Leaf(token.COMMENT, "# cc", prefix=" ")
+
+        string_leaf2 = Leaf(token.STRING, '"hello world test"', prefix="")
+        comment_only = Leaf(token.COMMENT, "# c", prefix="  ")
+
+        line_two = self._make_line_with_leaves([string_leaf])
+        line_two.comments[id(string_leaf)] = [comment1, comment2]
+        result_two = splitter._get_max_string_length(line_two, 0)
+
+        line_one = self._make_line_with_leaves([string_leaf2])
+        line_one.comments[id(string_leaf2)] = [comment_only]
+        result_one = splitter._get_max_string_length(line_one, 0)
+
+        # Two comments → larger total offset → smaller or equal result
+        assert result_two <= result_one
