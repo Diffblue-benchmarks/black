@@ -1448,6 +1448,206 @@ class TestGetFeaturesUsed:
         assert Feature.T_STRINGS in result
 
 
+class TestReadPyprojectToml:
+    """Tests for black.read_pyproject_toml."""
+
+    def _make_ctx(self, default_map=None) -> "MagicMock":
+        ctx = MagicMock()
+        ctx.params = {"src": (), "stdin_filename": None}
+        ctx.default_map = default_map
+        return ctx
+
+    @patch("black.find_pyproject_toml", return_value=None)
+    def test_no_value_and_find_returns_none(self, mock_find) -> None:
+        # lines 124-129: value is falsy, find returns None -> return None
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        result = read_pyproject_toml(ctx, param, None)
+        assert result is None
+
+    @patch("black.find_pyproject_toml", return_value="/some/path/pyproject.toml")
+    @patch("black.parse_pyproject_toml", return_value={})
+    def test_no_value_find_returns_path_but_empty_config(
+        self, mock_parse, mock_find
+    ) -> None:
+        # lines 124-128, 138-139: find returns path, config empty -> return None
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        result = read_pyproject_toml(ctx, param, None)
+        assert result is None
+
+    @patch("black.parse_pyproject_toml", side_effect=OSError("disk error"))
+    def test_parse_raises_os_error(self, mock_parse) -> None:
+        # lines 131-136: parse raises OSError -> click.FileError raised
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.FileError):
+            read_pyproject_toml(ctx, param, "some_config.toml")
+
+    @patch("black.parse_pyproject_toml", side_effect=ValueError("bad value"))
+    def test_parse_raises_value_error(self, mock_parse) -> None:
+        # lines 131-136: parse raises ValueError -> click.FileError raised
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.FileError):
+            read_pyproject_toml(ctx, param, "some_config.toml")
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch("black.parse_pyproject_toml", return_value={"line_length": 88})
+    def test_valid_config_updates_default_map(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 141-148, 172-178: valid config -> spellcheck, sanitize, update ctx.default_map
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx(default_map=None)
+        ctx.default_map = None
+        param = MagicMock()
+        result = read_pyproject_toml(ctx, param, "pyproject.toml")
+        assert result == "pyproject.toml"
+        assert ctx.default_map is not None
+        assert ctx.default_map.get("line_length") == "88"
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch("black.parse_pyproject_toml", return_value={"line_length": 88})
+    def test_existing_default_map_is_preserved(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 172-178: existing default_map keys are preserved
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        ctx.default_map = {"existing_key": "existing_val"}
+        param = MagicMock()
+        read_pyproject_toml(ctx, param, "pyproject.toml")
+        assert ctx.default_map.get("existing_key") == "existing_val"
+        assert ctx.default_map.get("line_length") == "88"
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"target_version": "py38"},
+    )
+    def test_target_version_not_list_raises(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 150-153: target_version is not a list -> click.BadOptionUsage
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.BadOptionUsage):
+            read_pyproject_toml(ctx, param, "pyproject.toml")
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"exclude": ["*.pyi", "*.pyx"]},
+    )
+    def test_exclude_not_string_raises(self, mock_parse, mock_spellcheck) -> None:
+        # lines 156-158: exclude is a list (not str) -> click.BadOptionUsage
+        # Note: non-list/dict values are sanitized to str, so must pass a list here
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.BadOptionUsage):
+            read_pyproject_toml(ctx, param, "pyproject.toml")
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"extend_exclude": ["*.pyi"]},
+    )
+    def test_extend_exclude_not_string_raises(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 160-164: extend_exclude is a list (not str) -> click.BadOptionUsage
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.BadOptionUsage):
+            read_pyproject_toml(ctx, param, "pyproject.toml")
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"line_ranges": [(1, 10)]},
+    )
+    def test_line_ranges_in_config_raises(self, mock_parse, mock_spellcheck) -> None:
+        # lines 166-170: line_ranges in config -> click.BadOptionUsage
+        import click
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        with pytest.raises(click.BadOptionUsage):
+            read_pyproject_toml(ctx, param, "pyproject.toml")
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"line_length": 100, "skip_string_normalization": True},
+    )
+    def test_bool_value_sanitized_to_string(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 145-148: non-list/dict values are converted to strings
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        read_pyproject_toml(ctx, param, "pyproject.toml")
+        assert ctx.default_map["skip_string_normalization"] == "True"
+        assert ctx.default_map["line_length"] == "100"
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"target_version": ["py38", "py39"]},
+    )
+    def test_target_version_as_list_succeeds(
+        self, mock_parse, mock_spellcheck
+    ) -> None:
+        # lines 150-151: target_version as list -> no error, updates ctx
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        result = read_pyproject_toml(ctx, param, "pyproject.toml")
+        assert result == "pyproject.toml"
+        assert ctx.default_map["target_version"] == ["py38", "py39"]
+
+    @patch("black.spellcheck_pyproject_toml_keys")
+    @patch(
+        "black.parse_pyproject_toml",
+        return_value={"exclude": r"\.pyi$"},
+    )
+    def test_exclude_as_string_succeeds(self, mock_parse, mock_spellcheck) -> None:
+        # lines 156-157: exclude as str -> no error
+        from black import read_pyproject_toml
+
+        ctx = self._make_ctx()
+        param = MagicMock()
+        result = read_pyproject_toml(ctx, param, "pyproject.toml")
+        assert result == "pyproject.toml"
+
+
 class TestSpellcheckPyprojectTomlKeys:
     def test_valid_keys_no_output(self, capsys) -> None:
         import click
