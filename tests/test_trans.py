@@ -1487,3 +1487,44 @@ class TestIterNameescapeSlices:
         # Covers lines 1766-1768, 1774 (RuntimeError)
         with pytest.raises(RuntimeError, match="LOGIC ERROR"):
             list(splitter._iter_nameescape_slices('"\\N{SNOWMAN"'))
+
+
+class TestStringSplitterMoreSplitsShouldBeMade:
+    """Tests for the more_splits_should_be_made nested function (lines 1606-1615)."""
+
+    def test_more_splits_else_branch_algorithmic_split(self) -> None:
+        # Covers lines 1606, 1612 (False branch), 1615.
+        # String is longer than line_length so str_width(rest_value) > max_last_string_column().
+        splitter = StringSplitter(line_length=30, normalize_strings=False)
+        src = '"hello world from python very long string indeed"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        # At least one split result expected
+        assert len(results) >= 1
+        from black.rusty import Ok as _Ok
+
+        assert isinstance(results[0], _Ok)
+
+    def test_more_splits_custom_breakpoints_branch(self) -> None:
+        # Covers lines 1606, 1612 (True branch), 1613.
+        # Registers two custom splits so use_custom_breakpoints=True and
+        # more_splits_should_be_made() returns len(custom_splits) > 1.
+        splitter = StringSplitter(line_length=88, normalize_strings=False)
+        src = '"hello world from black formatter python tool here"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        # Use the exact string object from the leaf so id() matches in pop_custom_splits
+        string_value = line.leaves[string_idx].value
+        splitter.add_custom_splits(
+            string_value, [CustomSplit(False, 7), CustomSplit(False, 13)]
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        assert len(results) >= 1
+        from black.rusty import Ok as _Ok
+
+        assert isinstance(results[0], _Ok)
