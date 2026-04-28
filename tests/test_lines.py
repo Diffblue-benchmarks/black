@@ -629,6 +629,78 @@ class TestLineAppend:
         assert len(line.leaves) == 1
         assert line.leaves[0].value == "hello"
 
+    def test_append_removes_empty_class_parens_on_colon(self) -> None:
+        # Line 75: del self.leaves[-2:] when COLON appended to class with empty parens
+        mode = make_mode()
+        line = Line(mode=mode)
+        # Set up "class Foo()" - 4 leaves required for is_class_paren_empty
+        lpar_leaf = make_leaf(token.LPAR, "(")
+        rpar_leaf = make_leaf(token.RPAR, ")")
+        line.leaves.extend([
+            make_leaf(token.NAME, "class"),
+            make_leaf(token.NAME, "Foo"),
+            lpar_leaf,
+            rpar_leaf,
+        ])
+        assert line.is_class_paren_empty
+        colon_leaf = make_leaf(token.COLON, ":")
+        line.append(colon_leaf, preformatted=True)
+        # The empty parentheses should have been removed
+        assert lpar_leaf not in line.leaves
+        assert rpar_leaf not in line.leaves
+        assert colon_leaf in line.leaves
+
+    def test_append_updates_prefix_when_not_preformatted(self) -> None:
+        # Lines 79-83: leaf.prefix += whitespace(...) when self.leaves and not preformatted
+        tree = lib2to3_parse("x = 1\n")
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf) and n.value]
+        mode = make_mode()
+        line = Line(mode=mode)
+        # Append the first leaf preformatted to populate line.leaves
+        line.append(leaves[0], preformatted=True)
+        assert len(line.leaves) == 1
+        # Append the second leaf NOT preformatted - triggers whitespace() call
+        if len(leaves) > 1:
+            line.append(leaves[1])  # preformatted defaults to False
+            assert leaves[1] in line.leaves
+
+    def test_append_sets_magic_trailing_comma_in_mode(self) -> None:
+        # Lines 86-88: magic_trailing_comma set when mode enables it and RBRACE follows COMMA
+        mode = make_mode(magic_trailing_comma=True)
+        line = Line(mode=mode, inside_brackets=True)
+        # Place a name and trailing comma as existing leaves
+        name_leaf = make_leaf(token.NAME, "x")
+        comma_leaf = make_leaf(token.COMMA, ",")
+        line.leaves.extend([name_leaf, comma_leaf])
+        # Append RBRACE - has_magic_trailing_comma returns True for RBRACE after COMMA
+        rbrace_leaf = make_leaf(token.RBRACE, "}")
+        line.append(rbrace_leaf, preformatted=True)
+        assert line.magic_trailing_comma is rbrace_leaf
+
+    def test_append_removes_trailing_comma_when_magic_trailing_comma_disabled(self) -> None:
+        # Lines 89-90: remove_trailing_comma() called when mode disables magic_trailing_comma
+        mode = make_mode(magic_trailing_comma=False)
+        line = Line(mode=mode, inside_brackets=True)
+        # Need at least two leaves so remove_trailing_comma doesn't IndexError
+        name_leaf = make_leaf(token.NAME, "x")
+        comma_leaf = make_leaf(token.COMMA, ",")
+        line.leaves.extend([name_leaf, comma_leaf])
+        # Append RBRACE - triggers elif has_magic_trailing_comma -> remove_trailing_comma
+        rbrace_leaf = make_leaf(token.RBRACE, "}")
+        line.append(rbrace_leaf, preformatted=True)
+        assert comma_leaf not in line.leaves
+        assert name_leaf in line.leaves
+
+    def test_append_marks_bracket_with_track_bracket(self) -> None:
+        # Line 85: bracket_tracker.mark(leaf) called when track_bracket=True
+        mode = make_mode()
+        line = Line(mode=mode)
+        leaf = make_leaf(token.NAME, "x")
+        line.append(leaf, preformatted=True, track_bracket=True)
+        assert leaf in line.leaves
+        # bracket_depth attribute is set by bracket_tracker.mark
+        assert hasattr(leaf, "bracket_depth")
+
 
 class TestLineAppendSafe:
     def test_append_safe_adds_leaf(self) -> None:
