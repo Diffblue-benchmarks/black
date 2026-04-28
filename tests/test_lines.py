@@ -2511,3 +2511,86 @@ class TestIsComplexSubscript:
         ):
             result = line.is_complex_subscript(make_leaf(token.NAME, "x"))
         assert result is False
+
+
+class TestLineAppendComment:
+    """Tests for Line.append_comment covering uncovered branches."""
+
+    def test_standalone_comment_with_open_brackets_clears_prefix_and_returns_false(
+        self,
+    ) -> None:
+        # Lines 386-387: STANDALONE_COMMENT + open brackets → prefix="" return False
+        line = make_line()
+        # Simulate an open bracket by inserting a fake bracket_match entry
+        line.bracket_tracker.bracket_match[(0, token.RPAR)] = make_leaf(token.LPAR, "(")
+
+        comment = make_leaf(STANDALONE_COMMENT, "# standalone")
+        comment.prefix = "   "
+        result = line.append_comment(comment)
+
+        assert result is False
+        assert comment.prefix == ""
+
+    def test_non_comment_type_returns_false(self) -> None:
+        # Line 390: comment.type != token.COMMENT → return False
+        line = make_line(leaves=[make_leaf(token.NAME, "x")])
+        non_comment = make_leaf(token.NAME, "not_a_comment")
+        result = line.append_comment(non_comment)
+        assert result is False
+
+    def test_comment_with_no_leaves_becomes_standalone(self) -> None:
+        # Lines 393-395: token.COMMENT on empty line → STANDALONE_COMMENT; return False
+        line = make_line()  # no leaves
+        comment = make_leaf(token.COMMENT, "# inline")
+        comment.prefix = "  "
+        result = line.append_comment(comment)
+
+        assert result is False
+        assert comment.type == STANDALONE_COMMENT
+        assert comment.prefix == ""
+
+    def test_comment_on_empty_rpar_single_leaf_becomes_standalone(self) -> None:
+        # Lines 408-411: last leaf is empty RPAR with small parent, len(leaves)==1 → standalone
+        from blib2to3.pytree import Node as PyNode
+
+        name_leaf = make_leaf(token.NAME, "x")
+        rpar = Leaf(token.RPAR, "")  # empty value
+        parent_node = PyNode(syms.atom, [Leaf(token.LPAR, "("), name_leaf, rpar])
+
+        line = make_line(leaves=[rpar])
+        comment = make_leaf(token.COMMENT, "# comment")
+        comment.prefix = "  "
+        result = line.append_comment(comment)
+
+        assert result is False
+        assert comment.type == STANDALONE_COMMENT
+        assert comment.prefix == ""
+
+    def test_comment_on_empty_rpar_two_leaves_uses_second_to_last(self) -> None:
+        # Line 413: last leaf is empty RPAR with small parent, len(leaves)==2 → last_leaf=leaves[-2]
+        from blib2to3.pytree import Node as PyNode
+
+        name_leaf = make_leaf(token.NAME, "x")
+        rpar = Leaf(token.RPAR, "")  # empty value
+        parent_node = PyNode(syms.atom, [Leaf(token.LPAR, "("), name_leaf, rpar])
+
+        second_leaf = make_leaf(token.NAME, "y")
+        line = make_line(leaves=[second_leaf, rpar])
+        comment = make_leaf(token.COMMENT, "# comment")
+        result = line.append_comment(comment)
+
+        assert result is True
+        # Comment should be attached to second_leaf (leaves[-2]), not rpar
+        assert id(second_leaf) in line.comments
+        assert comment in line.comments[id(second_leaf)]
+
+    def test_regular_comment_appended_to_last_leaf(self) -> None:
+        # Line 414-415: normal case, comment appended to last leaf
+        last = make_leaf(token.NAME, "z")
+        line = make_line(leaves=[last])
+        comment = make_leaf(token.COMMENT, "# hi")
+        result = line.append_comment(comment)
+
+        assert result is True
+        assert id(last) in line.comments
+        assert comment in line.comments[id(last)]
