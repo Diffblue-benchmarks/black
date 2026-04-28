@@ -278,6 +278,41 @@ def test_normalize_string_quotes_double_with_inner_double():
     assert '"' in result
 
 
+def test_normalize_string_quotes_raw_string_with_unescaped_new_quote():
+    # Line 199: raw single-quoted string whose body contains an unescaped "
+    # (which is the new_quote), so conversion is impossible → return s unchanged
+    s = r"""r'hello "world"'"""
+    result = normalize_string_quotes(s)
+    assert result == s
+
+
+def test_normalize_string_quotes_removes_unnecessary_escape_of_new_quote():
+    # Lines 208-209: single-quoted string with unnecessary \" inside;
+    # the function strips the unnecessary backslashes and updates s,
+    # but then adding them back would increase escape count → returns s (line 234)
+    s = r"""'hello \"world\"'"""
+    result = normalize_string_quotes(s)
+    # unnecessary backslashes removed from s at line 209
+    assert result == "'hello \"world\"'"
+
+
+def test_normalize_string_quotes_fstring_backslash_in_expression():
+    # Line 226: f-string whose interpolation expression contains a backslash;
+    # introducing a new quote would risk a backslash in the expression → return s
+    s = r"f'hello {a\n}'"
+    result = normalize_string_quotes(s)
+    assert result == s
+
+
+def test_normalize_string_quotes_triple_single_body_ends_with_double_quote():
+    # Lines 230 & 234: triple-single-quoted string whose body ends with ";
+    # converting to """ requires adding \" at the end (line 230), which
+    # increases escape count → return s unchanged (line 234)
+    s = "'''hello world\"'''"
+    result = normalize_string_quotes(s)
+    assert result == s
+
+
 # ─── normalize_fstring_quotes ────────────────────────────────────────────────
 
 def _make_leaf(value: str) -> Leaf:
