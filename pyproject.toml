@@ -94,7 +94,7 @@ docs = [
 ]
 
 tox = ["tox>=4.22"]
-tests = ["pytest>=7", "pytest-xdist>=3.0.2"]
+tests = ["pytest>=7", "pytest-xdist>=3.0.2", "pytest-mock>=3.0.0"]
 coverage = ["coverage>=5.3"]
 
 fuzz = [{ include-group = "coverage" }, "hypothesis", "hypothesmith"]
