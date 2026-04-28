@@ -17,6 +17,7 @@ from black.lines import (
     _can_omit_opening_paren,
     _can_omit_closing_paren,
 )
+from black.brackets import COMMA_PRIORITY, DOT_PRIORITY
 from black.nodes import STANDALONE_COMMENT, syms
 from black.parsing import lib2to3_parse
 from blib2to3.pgen2 import token
@@ -807,6 +808,22 @@ class TestCanBeSplit:
         assert can_be_split(line) is False
 
 
+def _make_rhs(head_leaves=None, body_leaves=None, mode=None) -> RHSResult:
+    """Helper to build a minimal RHSResult for can_omit_invisible_parens tests."""
+    if mode is None:
+        mode = make_mode()
+    head = make_line(leaves=head_leaves, mode=mode)
+    body = make_line(leaves=body_leaves, mode=mode)
+    tail = make_line(mode=mode)
+    return RHSResult(
+        head=head,
+        body=body,
+        tail=tail,
+        opening_bracket=make_leaf(token.LPAR, "("),
+        closing_bracket=make_leaf(token.RPAR, ")"),
+    )
+
+
 class TestCanOmitInvisibleParens:
     def test_basic_rhs(self) -> None:
         mode = make_mode()
@@ -824,6 +841,142 @@ class TestCanOmitInvisibleParens:
         )
         result = can_omit_invisible_parens(rhs, line_length=88)
         assert isinstance(result, bool)
+
+    def test_head_with_leaves_no_head_comments(self) -> None:
+        # head has leaves but no comments → covers the head.leaves branch
+        head_leaf = make_leaf(token.NAME, "x")
+        rhs = _make_rhs(head_leaves=[head_leaf], body_leaves=[make_leaf(token.NAME, "y")])
+        # body has no delimiters → returns True (no parens needed)
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is True
+
+    def test_head_type_ignore_body_regular_comment_returns_false(self) -> None:
+        # head has a type: ignore comment on its last leaf;
+        # body leaf has a regular comment → mixing causes return False
+        head_leaf = make_leaf(token.NAME, "x")
+        rhs = _make_rhs(head_leaves=[head_leaf], body_leaves=[make_leaf(token.NAME, "y")])
+        type_ignore_comment = make_leaf(token.COMMENT, "# type: ignore")
+        regular_comment = make_leaf(token.COMMENT, "# regular")
+        # attach type: ignore comment to head's opening_bracket (last leaf)
+        rhs.head.comments[id(head_leaf)] = [type_ignore_comment]
+        body_leaf = rhs.body.leaves[0]
+        rhs.body.comments[id(body_leaf)] = [regular_comment]
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_head_regular_body_type_ignore_comment_returns_false(self) -> None:
+        # head has a regular comment; body has a type: ignore comment → mixing causes return False
+        head_leaf = make_leaf(token.NAME, "x")
+        body_leaf = make_leaf(token.NAME, "y")
+        rhs = _make_rhs(head_leaves=[head_leaf], body_leaves=[body_leaf])
+        regular_comment = make_leaf(token.COMMENT, "# regular")
+        type_ignore_comment = make_leaf(token.COMMENT, "# type: ignore")
+        rhs.head.comments[id(head_leaf)] = [regular_comment]
+        rhs.body.comments[id(body_leaf)] = [type_ignore_comment]
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_standalone_comment_in_body_returns_false(self) -> None:
+        # A standalone comment in the body (outside any nested brackets) means
+        # optional parens cannot be omitted.
+        standalone = make_leaf(STANDALONE_COMMENT, "# standalone")
+        rhs = _make_rhs(body_leaves=[standalone])
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_multiple_delimiters_returns_false(self) -> None:
+        # Two delimiters of the same priority → optional parens are needed.
+        name1 = make_leaf(token.NAME, "a")
+        comma1 = make_leaf(token.COMMA, ",")
+        name2 = make_leaf(token.NAME, "b")
+        comma2 = make_leaf(token.COMMA, ",")
+        name3 = make_leaf(token.NAME, "c")
+        rhs = _make_rhs(body_leaves=[name1, comma1, name2, comma2, name3])
+        rhs.body.bracket_tracker.delimiters = {
+            id(comma1): COMMA_PRIORITY,
+            id(comma2): COMMA_PRIORITY,
+        }
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_single_comma_with_stmt_head_returns_false(self) -> None:
+        # Single comma delimiter with a with-statement head → parens read better.
+        with_leaf = make_leaf(token.NAME, "with")
+        mock_parent = MagicMock()
+        mock_parent.type = syms.with_stmt
+        with_leaf.parent = mock_parent
+        name1 = make_leaf(token.NAME, "x")
+        comma = make_leaf(token.COMMA, ",")
+        name2 = make_leaf(token.NAME, "y")
+        rhs = _make_rhs(head_leaves=[with_leaf], body_leaves=[name1, comma, name2])
+        rhs.body.bracket_tracker.delimiters = {id(comma): COMMA_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_single_dot_priority_returns_true(self) -> None:
+        # A single dot-priority delimiter means a stranded method call → no parens needed.
+        name1 = make_leaf(token.NAME, "obj")
+        dot = make_leaf(token.DOT, ".")
+        name2 = make_leaf(token.NAME, "method")
+        rhs = _make_rhs(body_leaves=[name1, dot, name2])
+        rhs.body.bracket_tracker.delimiters = {id(dot): DOT_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is True
+
+    def test_opening_bracket_first_can_omit_returns_true(self) -> None:
+        # Body starts with an opening bracket; _can_omit_opening_paren returns True.
+        lpar = make_leaf(token.LPAR, "(")
+        name = make_leaf(token.NAME, "x")
+        rpar = make_leaf(token.RPAR, ")")
+        rpar.opening_bracket = lpar  # link so _can_omit_opening_paren finds it
+        rhs = _make_rhs(body_leaves=[lpar, name, rpar])
+        # Use COMMA_PRIORITY; head is empty (not with_stmt) so we don't return early.
+        rhs.body.bracket_tracker.delimiters = {id(name): COMMA_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is True
+
+    def test_last_rpar_penultimate_opening_bracket_returns_false(self) -> None:
+        # Last leaf is RPAR and penultimate is an opening bracket → empty brackets → False.
+        name = make_leaf(token.NAME, "x")
+        lpar = make_leaf(token.LPAR, "(")
+        rpar = make_leaf(token.RPAR, ")")
+        # Do NOT set rpar.opening_bracket so the body-loop doesn't set closing_bracket.
+        rhs = _make_rhs(body_leaves=[name, lpar, rpar])
+        rhs.body.bracket_tracker.delimiters = {id(name): COMMA_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
+
+    def test_last_rpar_first_multiline_string_returns_true(self) -> None:
+        # First leaf is a multiline string and last is RPAR → no extra wrapping needed.
+        multiline = make_leaf(token.STRING, '"""hello\nworld"""')
+        name = make_leaf(token.NAME, "x")
+        rpar = make_leaf(token.RPAR, ")")
+        rhs = _make_rhs(body_leaves=[multiline, name, rpar])
+        rhs.body.bracket_tracker.delimiters = {id(name): COMMA_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is True
+
+    def test_last_rpar_can_omit_closing_paren_returns_true(self) -> None:
+        # _can_omit_closing_paren returns True for a short expression with RPAR last.
+        name1 = make_leaf(token.NAME, "x")
+        name2 = make_leaf(token.NAME, "y")
+        rpar = make_leaf(token.RPAR, ")")
+        rpar.opening_bracket = name1  # link for _can_omit_closing_paren
+        rhs = _make_rhs(body_leaves=[name1, name2, rpar])
+        rhs.body.bracket_tracker.delimiters = {id(name2): COMMA_PRIORITY}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is True
+
+    def test_last_non_closing_bracket_returns_false(self) -> None:
+        # Last leaf is not RPAR/RBRACE/RSQB → final return False.
+        name1 = make_leaf(token.NAME, "a")
+        name2 = make_leaf(token.NAME, "b")
+        plus = make_leaf(token.PLUS, "+")
+        rhs = _make_rhs(body_leaves=[name1, name2, plus])
+        # Priority 5 (PLUS math priority) — not DOT, head is empty (not with_stmt).
+        rhs.body.bracket_tracker.delimiters = {id(plus): 5}
+        result = can_omit_invisible_parens(rhs, line_length=88)
+        assert result is False
 
 
 class TestEmptyLineTrackerGetFuncdefName:
