@@ -521,6 +521,77 @@ class TestLineContainsUncollapsableTypeComments:
         line = make_line(leaves=[leaf])
         assert line.contains_uncollapsable_type_comments() is False
 
+    def test_type_comment_on_non_ignored_leaf_returns_true(self) -> None:
+        # type comment attached to a leaf that is NOT the last leaf → uncollapsable
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        type_comment = make_leaf(token.COMMENT, "# type: int")
+        line = make_line(leaves=[leaf1, leaf2])
+        line.comments[id(leaf1)] = [type_comment]
+        assert line.contains_uncollapsable_type_comments() is True
+
+    def test_type_comment_on_last_leaf_returns_false(self) -> None:
+        # type comment on the last leaf is in ignored_ids, so not uncollapsable
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        type_comment = make_leaf(token.COMMENT, "# type: int")
+        line = make_line(leaves=[leaf1, leaf2])
+        line.comments[id(leaf2)] = [type_comment]
+        assert line.contains_uncollapsable_type_comments() is False
+
+    def test_trailing_comma_extends_ignored_ids(self) -> None:
+        # last leaf is COMMA → second-to-last also added to ignored_ids (lines 276-277)
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        comma = make_leaf(token.COMMA, ",")
+        type_comment = make_leaf(token.COMMENT, "# type: int")
+        line = make_line(leaves=[leaf1, leaf2, comma])
+        # type comment on second-to-last leaf (now in ignored_ids) → not uncollapsable
+        line.comments[id(leaf2)] = [type_comment]
+        assert line.contains_uncollapsable_type_comments() is False
+
+    def test_empty_rpar_extends_ignored_ids(self) -> None:
+        # last leaf is RPAR with empty value → second-to-last also added to ignored_ids
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        rpar = make_leaf(token.RPAR, "")
+        type_comment = make_leaf(token.COMMENT, "# type: int")
+        line = make_line(leaves=[leaf1, leaf2, rpar])
+        line.comments[id(leaf2)] = [type_comment]
+        assert line.contains_uncollapsable_type_comments() is False
+
+    def test_comment_seen_before_type_comment_returns_true(self) -> None:
+        # a non-type comment on an earlier leaf causes comment_seen=True (line 296),
+        # which makes any subsequent type comment uncollapsable (line 294)
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        regular_comment = make_leaf(token.COMMENT, "# regular comment")
+        type_comment = make_leaf(token.COMMENT, "# type: int")
+        line = make_line(leaves=[leaf1, leaf2])
+        # leaf1 gets a regular comment, leaf2 (last, in ignored_ids) gets a type comment
+        line.comments[id(leaf1)] = [regular_comment]
+        line.comments[id(leaf2)] = [type_comment]
+        assert line.contains_uncollapsable_type_comments() is True
+
+    def test_type_ignore_on_last_leaf_returns_false(self) -> None:
+        # type: ignore on the last leaf is both in ignored_ids and is a type ignore,
+        # so neither condition triggers True → returns False
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        type_ignore = make_leaf(token.COMMENT, "# type: ignore")
+        line = make_line(leaves=[leaf1, leaf2])
+        line.comments[id(leaf2)] = [type_ignore]
+        assert line.contains_uncollapsable_type_comments() is False
+
+    def test_non_type_comment_only_returns_false(self) -> None:
+        # regular comment exists but no type comment → comment_seen set but returns False
+        leaf1 = make_leaf(token.NAME, "x")
+        leaf2 = make_leaf(token.NAME, "y")
+        regular_comment = make_leaf(token.COMMENT, "# just a comment")
+        line = make_line(leaves=[leaf1, leaf2])
+        line.comments[id(leaf2)] = [regular_comment]
+        assert line.contains_uncollapsable_type_comments() is False
+
 
 class TestLineContainsUnsplittableTypeIgnore:
     def test_empty_line_returns_false(self) -> None:
