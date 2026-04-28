@@ -1698,3 +1698,62 @@ class TestMaybeSplitOmittingOptionalParens:
         line = self._make_line(is_chained_assignment=False)
         with pytest.raises(CannotSplit, match="multiline strings"):
             list(_maybe_split_omitting_optional_parens(rhs, line, Mode()))
+
+
+# ── _first_right_hand_split hug_parens_with_braces_and_square_brackets ──────
+
+class TestFirstRightHandSplitHugParens:
+    """Tests for the hug_parens_with_braces_and_square_brackets code paths.
+
+    Lines 1000-1045 in linegen.py are the hug-parens branch, triggered when
+    the unstable feature is enabled and the body is wrapped in a bracket pair
+    that is directly adjacent to the outer call parens.
+    """
+
+    def _mode(self, line_length: int = 50, magic_trailing_comma: bool = True) -> Mode:
+        return Mode(unstable=True, line_length=line_length, magic_trailing_comma=magic_trailing_comma)
+
+    def test_hug_parens_magic_trailing_comma(self) -> None:
+        # Lines 1000-1005, 1014-1015, 1017-1018, 1024, 1028, 1041-1045:
+        # body ends with trailing comma → should_hug = True via magic_trailing_comma
+        src = "result = some_function([element_one, element_two, element_three,])\n"
+        result = format_str(src, mode=self._mode())
+        assert "some_function" in result
+        # hugged output: opening bracket appears on same line as call
+        assert "some_function([\n" in result
+
+    def test_hug_parens_long_body_no_trailing_comma(self) -> None:
+        # Lines 1000-1005, 1014-1015, 1017-1018, 1024, 1030, 1034, 1040, 1041-1045:
+        # body is long, no trailing comma → should_hug = True via line length
+        src = "result = some_function([element_one_long, element_two_long, element_three_long])\n"
+        result = format_str(src, mode=self._mode(magic_trailing_comma=False))
+        assert "some_function" in result
+        # hugged output: opening bracket on same line as call
+        assert "some_function([\n" in result
+
+    def test_hug_parens_short_body_no_trailing_comma(self) -> None:
+        # Lines 1000-1005, 1014-1015, 1017-1018, 1024, 1030, 1034, 1038:
+        # outer line too long but inner body fits without trailing comma → should_hug = False
+        src = "result = some_longer_function_name([short_a, short_b])\n"
+        result = format_str(src, mode=self._mode(magic_trailing_comma=False))
+        assert "some_longer_function_name" in result
+        # non-hugged output: inner list is indented inside parens
+        assert "(\n" in result
+        assert "[short_a, short_b]" in result
+
+    def test_hug_parens_with_star_unpacking(self) -> None:
+        # Lines 1003-1005, 1011-1013: is_unpacking=True (token.STAR) → unpacking_offset=1
+        # Trailing comma triggers should_hug = True
+        src = "result = some_function(*[element_one, element_two, element_three,])\n"
+        result = format_str(src, mode=self._mode())
+        assert "some_function" in result
+        # hugged output with star unpacking: *[ appears on same line as call
+        assert "some_function(*[\n" in result
+
+    def test_hug_parens_with_doublestar_unpacking(self) -> None:
+        # Lines 1003-1005, 1011-1013: is_unpacking=True (token.DOUBLESTAR) → unpacking_offset=1
+        src = 'result = func(**{"key1": value1, "key2": value2, "key3": value3,})\n'
+        result = format_str(src, mode=self._mode())
+        assert "func" in result
+        # hugged output with doublestar unpacking: **{ appears on same line
+        assert "func(**{\n" in result
