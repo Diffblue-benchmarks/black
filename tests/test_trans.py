@@ -2779,3 +2779,160 @@ class TestStringParenStripperDoMatch:
         line = make_line('x = ["a", ("hello")]\n')
         result = stripper.do_match(line)  # type: ignore[attr-defined]
         assert isinstance(result, Ok)
+
+
+class TestStringMergerValidateMsg:
+    """Tests for StringMerger._validate_msg covering uncovered lines."""
+
+    def test_two_regular_strings_returns_ok(self) -> None:
+        # Two adjacent plain strings → Ok(None)
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Ok)
+        assert result.ok() is None
+
+    def test_single_string_returns_terr_not_enough(self) -> None:
+        # Only one string leaf → TErr about not enough strings
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        line.leaves = [s1]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "Not enough strings" in str(result.err())
+
+    def test_triple_quoted_string_returns_terr(self) -> None:
+        # First string has triple quotes → TErr about multiline strings
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"""hello"""')
+        s2 = Leaf(token.STRING, '"world"')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "multiline" in str(result.err())
+
+    def test_raw_string_returns_terr(self) -> None:
+        # Raw string prefix → TErr about raw strings
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, 'r"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "raw" in str(result.err())
+
+    def test_fstring_different_quote_type_with_internal_quotes_returns_terr(
+        self,
+    ) -> None:
+        # f-string uses different quote type from QUOTE and has internal quotes → TErr
+        # QUOTE is '"' (from first string). f'world "x"' uses single quotes,
+        # has '"' internally.
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, 'f\'world "x"\'')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "f-strings" in str(result.err())
+
+    def test_fstring_compatible_prefixes_returns_ok(self) -> None:
+        # Prefixes {"", "f"} are compatible → Ok
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, 'f"world"')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Ok)
+
+    def test_too_many_different_prefixes_returns_terr(self) -> None:
+        # set_of_prefixes {"b", "u"} has length > 1 and is not {"", "f"} → TErr
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, 'b"hello"')
+        s2 = Leaf(token.STRING, 'u"world"')
+        line.leaves = [s1, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "prefixes" in str(result.err())
+
+    def test_standalone_comment_between_strings_forward_returns_terr(self) -> None:
+        # Stand-alone comment between strings in forward direction → TErr
+        # leaves: [STRING, STANDALONE_COMMENT, STRING]; string_idx=0
+        # inc=1 forward pass: at SA comment found_sa_comment=True, then STRING → TErr
+        from black.nodes import STANDALONE_COMMENT as SA
+
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"before"')
+        comment = Leaf(SA, "# a comment")
+        s2 = Leaf(token.STRING, '"after"')
+        line.leaves = [s1, comment, s2]
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "stand-alone" in str(result.err())
+
+    def test_standalone_comment_between_strings_backward_returns_terr(self) -> None:
+        # Stand-alone comment between strings in backward direction → TErr
+        # leaves: [STRING, STANDALONE_COMMENT, STRING]; string_idx=2
+        # inc=-1 backward pass: at SA comment found_sa_comment=True, then STRING → TErr
+        from black.nodes import STANDALONE_COMMENT as SA
+
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"before"')
+        comment = Leaf(SA, "# a comment")
+        s2 = Leaf(token.STRING, '"after"')
+        line.leaves = [s1, comment, s2]
+        result = StringMerger._validate_msg(line, 2)
+        assert isinstance(result, Err)
+        assert "stand-alone" in str(result.err())
+
+    def test_pragma_comment_on_string_returns_terr(self) -> None:
+        # Inline pragma comment on a string leaf → TErr
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        line.leaves = [s1, s2]
+        # Attach pragma comment to s1
+        line.comments = {id(s1): [Leaf(token.COMMENT, "# type: ignore")]}
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "pragma" in str(result.err())
+
+    def test_too_many_inline_string_comments_returns_terr(self) -> None:
+        # Two string leaves each with an inline comment → TErr about too many comments
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        line.leaves = [s1, s2]
+        line.comments = {
+            id(s1): [Leaf(token.COMMENT, "# comment 1")],
+            id(s2): [Leaf(token.COMMENT, "# comment 2")],
+        }
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "Too many inline" in str(result.err())
+
+    def test_comma_with_inline_comment_counts_as_string_group_comment(self) -> None:
+        # COMMA following string group that has inline comment is counted
+        # but stays at one → Ok
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        comma = Leaf(token.COMMA, ",")
+        line.leaves = [s1, s2, comma]
+        line.comments = {id(comma): [Leaf(token.COMMENT, "# comment")]}
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Ok)
+
+    def test_pragma_comment_on_following_token_returns_terr(self) -> None:
+        # Pragma comment on a token that follows the string group → TErr
+        line = Line(mode=Mode())
+        s1 = Leaf(token.STRING, '"hello"')
+        s2 = Leaf(token.STRING, '"world"')
+        newline = Leaf(token.NEWLINE, "\n")
+        line.leaves = [s1, s2, newline]
+        # Attach pragma comment to the token following the string group
+        line.comments = {id(newline): [Leaf(token.COMMENT, "# type: ignore")]}
+        result = StringMerger._validate_msg(line, 0)
+        assert isinstance(result, Err)
+        assert "pragma" in str(result.err())
