@@ -1529,6 +1529,62 @@ class TestEmptyLineTrackerIfStmtBranchHasFuncNamed:
                 )
                 assert result is False
 
+    def test_node_child_not_suite_skipped(self) -> None:
+        # x.y makes the test expression a Node with type != syms.suite.
+        # Line 619: the test-expression Node is skipped (continue), then the
+        # suite is inspected.  With no decorated func in the suite the call
+        # should return False.
+        tree = lib2to3_parse("if x.y:\n    z = 1\n")
+        if_stmt = find_node(tree, syms.if_stmt)
+        assert if_stmt is not None
+        suites = find_all_nodes(if_stmt, syms.suite)
+        assert suites
+        # Exclude the only suite so nothing is checked → False
+        result = EmptyLineTracker._if_stmt_branch_has_func_named(
+            if_stmt, suites[0], "foo"
+        )
+        assert result is False
+
+    def test_else_branch_matching_func_returns_true(self) -> None:
+        # Lines 627-628: _decorated_node_has_func_named returns True → return True.
+        tree = lib2to3_parse(
+            "if True:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+            "else:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+        )
+        if_stmt = find_node(tree, syms.if_stmt)
+        assert if_stmt is not None
+        suites = find_all_nodes(if_stmt, syms.suite)
+        assert len(suites) >= 2
+        # Exclude the if-branch suite; the else-branch suite has a matching func
+        result = EmptyLineTracker._if_stmt_branch_has_func_named(
+            if_stmt, suites[0], "foo"
+        )
+        assert result is True
+
+    def test_else_branch_non_matching_func_hits_break(self) -> None:
+        # Line 629: decorated node found but name doesn't match → break.
+        tree = lib2to3_parse(
+            "if True:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+            "else:\n"
+            "    @deco\n"
+            "    def bar(): pass\n"
+        )
+        if_stmt = find_node(tree, syms.if_stmt)
+        assert if_stmt is not None
+        suites = find_all_nodes(if_stmt, syms.suite)
+        assert len(suites) >= 2
+        # Exclude the if-branch suite; the else-branch suite has a *different* name
+        result = EmptyLineTracker._if_stmt_branch_has_func_named(
+            if_stmt, suites[0], "foo"
+        )
+        assert result is False
+
 
 class TestMaybeEmptyLinesForClassOrDefCoverage:
     """Tests targeting uncovered lines in _maybe_empty_lines_for_class_or_def.
