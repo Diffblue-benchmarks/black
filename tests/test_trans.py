@@ -12,6 +12,7 @@ from black.trans import (
     CustomSplit,
     CustomSplitMapMixin,
     StringMerger,
+    StringParser,
     TErr,
     _toggle_fexpr_quotes,
     fstring_contains_expr,
@@ -446,3 +447,165 @@ class TestInsertStrChildFactory:
         assert node.children[0].value == "leaf0"
         assert node.children[1].value == "leaf1"
         assert node.children[2].value == "leaf2"
+
+
+class TestStringParserNextState:
+    """Tests for StringParser._next_state covering the state machine logic."""
+
+    def _make_parser(self) -> StringParser:
+        return StringParser()
+
+    def test_next_state_empty_lpar_returns_true(self) -> None:
+        # is_empty_par returns True for empty LPAR leaf
+        parser = self._make_parser()
+        empty_lpar = Leaf(token.LPAR, "")
+        assert parser._next_state(empty_lpar) is True
+
+    def test_next_state_empty_rpar_returns_true(self) -> None:
+        # is_empty_par returns True for empty RPAR leaf
+        parser = self._make_parser()
+        empty_rpar = Leaf(token.RPAR, "")
+        assert parser._next_state(empty_rpar) is True
+
+    def test_next_state_dot_from_start_transitions_to_dot_state(self) -> None:
+        # START + DOT -> DOT state, returns True
+        parser = self._make_parser()
+        dot_leaf = Leaf(token.DOT, ".")
+        result = parser._next_state(dot_leaf)
+        assert result is True
+        assert parser._state == StringParser.DOT
+
+    def test_next_state_percent_from_start_transitions_to_percent_state(self) -> None:
+        # START + PERCENT -> PERCENT state, returns True
+        parser = self._make_parser()
+        percent_leaf = Leaf(token.PERCENT, "%")
+        result = parser._next_state(percent_leaf)
+        assert result is True
+        assert parser._state == StringParser.PERCENT
+
+    def test_next_state_unknown_from_start_transitions_to_done_returns_false(
+        self,
+    ) -> None:
+        # START + unknown token -> DONE state (via DEFAULT_TOKEN), returns False
+        parser = self._make_parser()
+        name_leaf = Leaf(token.NAME, "x")
+        result = parser._next_state(name_leaf)
+        assert result is False
+        assert parser._state == StringParser.DONE
+
+    def test_next_state_lpar_increments_unmatched_lpars(self) -> None:
+        # Non-empty LPAR increments _unmatched_lpars; state goes LPAR via NAME->LPAR
+        parser = self._make_parser()
+        # Move to NAME state first: START -> DOT -> NAME
+        parser._next_state(Leaf(token.DOT, "."))
+        parser._next_state(Leaf(token.NAME, "format"))
+        # Now send LPAR: NAME + LPAR -> LPAR state
+        lpar_leaf = Leaf(token.LPAR, "(")
+        result = parser._next_state(lpar_leaf)
+        assert result is True
+        assert parser._state == StringParser.LPAR
+        assert parser._unmatched_lpars == 1
+
+    def test_next_state_in_lpar_state_rpar_matches_closing(self) -> None:
+        # In LPAR state, RPAR decrements unmatched_lpars; when 0 -> RPAR state
+        parser = self._make_parser()
+        # Move to LPAR state
+        parser._next_state(Leaf(token.DOT, "."))
+        parser._next_state(Leaf(token.NAME, "format"))
+        parser._next_state(Leaf(token.LPAR, "("))
+        assert parser._state == StringParser.LPAR
+        assert parser._unmatched_lpars == 1
+        # Now send RPAR
+        rpar_leaf = Leaf(token.RPAR, ")")
+        result = parser._next_state(rpar_leaf)
+        assert result is True
+        assert parser._unmatched_lpars == 0
+        assert parser._state == StringParser.RPAR
+
+    def test_next_state_in_lpar_state_nested_lpar_increments_counter(self) -> None:
+        # In LPAR state, another LPAR increments _unmatched_lpars
+        parser = self._make_parser()
+        parser._next_state(Leaf(token.DOT, "."))
+        parser._next_state(Leaf(token.NAME, "format"))
+        parser._next_state(Leaf(token.LPAR, "("))
+        assert parser._unmatched_lpars == 1
+        # Nested LPAR
+        parser._next_state(Leaf(token.LPAR, "("))
+        assert parser._unmatched_lpars == 2
+        assert parser._state == StringParser.LPAR
+
+    def test_next_state_in_lpar_state_nested_rpar_doesnt_change_to_rpar_state(
+        self,
+    ) -> None:
+        # In LPAR state with 2 unmatched LPARs, RPAR decrements but stays LPAR
+        parser = self._make_parser()
+        parser._next_state(Leaf(token.DOT, "."))
+        parser._next_state(Leaf(token.NAME, "format"))
+        parser._next_state(Leaf(token.LPAR, "("))
+        parser._next_state(Leaf(token.LPAR, "("))  # unmatched = 2
+        parser._next_state(Leaf(token.RPAR, ")"))  # unmatched = 1, stay LPAR
+        assert parser._unmatched_lpars == 1
+        assert parser._state == StringParser.LPAR
+
+    def test_next_state_rpar_state_followed_by_unknown_returns_false(self) -> None:
+        # RPAR + DEFAULT_TOKEN -> DONE, returns False
+        parser = self._make_parser()
+        parser._next_state(Leaf(token.DOT, "."))
+        parser._next_state(Leaf(token.NAME, "format"))
+        parser._next_state(Leaf(token.LPAR, "("))
+        parser._next_state(Leaf(token.RPAR, ")"))
+        assert parser._state == StringParser.RPAR
+        # Any token after RPAR hits DEFAULT_TOKEN -> DONE
+        result = parser._next_state(Leaf(token.NAME, "other"))
+        assert result is False
+        assert parser._state == StringParser.DONE
+
+    def test_next_state_name_state_followed_by_non_lpar_returns_false(self) -> None:
+        # NAME + DEFAULT_TOKEN -> DONE, returns False (attribute access, no call)
+        parser = self._make_parser()
+        parser._next_state(Leaf(token.DOT, "."))
+        assert parser._state == StringParser.DOT
+        parser._next_state(Leaf(token.NAME, "attr"))
+        assert parser._state == StringParser.NAME
+        result = parser._next_state(Leaf(token.NEWLINE, "\n"))
+        assert result is False
+
+    def test_next_state_percent_with_single_arg_then_done(self) -> None:
+        # PERCENT + NAME -> SINGLE_FMT_ARG; SINGLE_FMT_ARG + DEFAULT -> DONE
+        parser = self._make_parser()
+        parser._next_state(Leaf(token.PERCENT, "%"))
+        assert parser._state == StringParser.PERCENT
+        # Single format argument
+        parser._next_state(Leaf(token.NAME, "var"))
+        assert parser._state == StringParser.SINGLE_FMT_ARG
+        result = parser._next_state(Leaf(token.NEWLINE, "\n"))
+        assert result is False
+
+    def test_next_state_raises_runtime_error_on_logic_error(self) -> None:
+        # Force a state with no matching entry in _goto and no DEFAULT_TOKEN
+        parser = self._make_parser()
+        # Manually set a state that has no _goto entries at all
+        parser._state = StringParser.DONE
+        # DONE is not in _goto as a current_state key, no default either
+        with pytest.raises(RuntimeError, match="LOGIC ERROR"):
+            parser._next_state(Leaf(token.NAME, "x"))
+
+    def test_parse_simple_attribute_access(self) -> None:
+        # parse() covers the full flow via _next_state
+        parser = StringParser()
+        string_leaf = Leaf(token.STRING, '"hello"')
+        dot_leaf = Leaf(token.DOT, ".")
+        name_leaf = Leaf(token.NAME, "upper")
+        leaves = [string_leaf, dot_leaf, name_leaf]
+        idx = parser.parse(leaves, 0)
+        # Should have consumed string + dot + name = index 3
+        assert idx == 3
+
+    def test_parse_no_trailer_returns_string_idx_plus_one(self) -> None:
+        # When next leaf is not a trailer start, parse returns string_idx + 1
+        parser = StringParser()
+        string_leaf = Leaf(token.STRING, '"hello"')
+        other_leaf = Leaf(token.NEWLINE, "\n")
+        leaves = [string_leaf, other_leaf]
+        idx = parser.parse(leaves, 0)
+        assert idx == 1
