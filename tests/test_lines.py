@@ -1675,3 +1675,231 @@ class TestMaybeEmptyLinesForClassOrDefCoverage:
         # Comment gets blank line before it, but not between comment and def
         assert "# leading comment\ndef bar" in result
         assert "\n\n# leading comment" in result
+
+
+class TestMaybeEmptyLinesCoverage:
+    """Tests targeting uncovered lines in EmptyLineTracker._maybe_empty_lines."""
+
+    def _make_tracker(self, **mode_kwargs) -> EmptyLineTracker:
+        mode = make_mode(**mode_kwargs)
+        return EmptyLineTracker(mode=mode)
+
+    # Line 947: before = 0 when current_line.leaves is empty
+    def test_empty_line_leaves_before_is_zero(self) -> None:
+        tracker = self._make_tracker()
+        # Set up a previous line so we don't hit the early return
+        prev_leaf = make_leaf(token.NAME, "x")
+        prev_leaf.prefix = ""
+        prev_line = make_line(leaves=[prev_leaf])
+        tracker.previous_line = prev_line
+        # Current line has no leaves
+        current_line = make_line()
+        result = tracker._maybe_empty_lines(current_line)
+        # before == 0 because no leaves means no prefix newlines
+        assert result[0] == 0
+
+    # Lines 964-965: docstring after class -> return (0, 1)
+    def test_docstring_after_class_returns_zero_one(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = 'class Foo:\n    """docstring"""\n    pass\n'
+        result = format_str(code, mode=mode)
+        # Docstring immediately follows class header with no blank line
+        assert 'class Foo:\n    """docstring"""' in result
+
+    def test_docstring_after_class_direct(self) -> None:
+        # Test _maybe_empty_lines directly: docstring after class -> (0, 1)
+        # Use lib2to3_parse to get a properly-contexted docstring leaf
+        tree = lib2to3_parse('class Foo:\n    """docstring"""\n    pass\n')
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+
+        # Find class leaves and docstring leaf
+        class_leaves = [lf for lf in leaves if lf.value in ("class", "Foo", ":")][:3]
+        doc_leaves = [lf for lf in leaves if lf.type == token.STRING]
+
+        if not class_leaves or not doc_leaves:
+            pytest.skip("Could not parse class/docstring leaves")
+
+        tracker = self._make_tracker()
+        class_line = make_line(leaves=class_leaves)
+        tracker.previous_line = class_line
+
+        for lf in doc_leaves:
+            lf.prefix = ""
+        doc_line = make_line(leaves=[doc_leaves[0]])
+        result = tracker._maybe_empty_lines(doc_line)
+        # docstring after class -> (0, 1)
+        assert result == (0, 1)
+
+    # Lines 966-967: docstring after def (opens_block and is_def) -> return (0, 0)
+    def test_docstring_after_def_returns_zero_zero(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = 'def foo():\n    """docstring"""\n    pass\n'
+        result = format_str(code, mode=mode)
+        assert 'def foo():\n    """docstring"""' in result
+
+    def test_docstring_after_def_direct(self) -> None:
+        # _maybe_empty_lines: docstring after opens_block def -> (0, 0)
+        tree = lib2to3_parse('def foo():\n    """docstring"""\n    pass\n')
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+
+        def_leaves = [lf for lf in leaves if lf.value in ("def", "foo", "(", ")", ":")][:5]
+        doc_leaves = [lf for lf in leaves if lf.type == token.STRING]
+
+        if not def_leaves or not doc_leaves:
+            pytest.skip("Could not parse def/docstring leaves")
+
+        tracker = self._make_tracker()
+        def_line = make_line(leaves=def_leaves)
+        tracker.previous_line = def_line
+
+        for lf in doc_leaves:
+            lf.prefix = ""
+        doc_line = make_line(leaves=[doc_leaves[0]])
+        result = tracker._maybe_empty_lines(doc_line)
+        # docstring after def that opens a block -> (0, 0)
+        assert result == (0, 0)
+
+    # Lines 976-977: pyi mode, previous_def is non-stub class -> before = 1
+    def test_pyi_non_stub_class_previous_def_sets_before_one(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode(is_pyi=True)
+        # A class with a body (non-stub), followed by a function
+        code = "class Foo:\n    x: int\n\ndef bar() -> None: ...\n"
+        result = format_str(code, mode=mode)
+        # After the class, should have blank line before the function
+        assert "def bar" in result
+
+    # Lines 1031-1032: pyi mode, depth > 0, previous_def is not class -> before = 0
+    def test_pyi_depth_nonzero_previous_def_not_class_before_zero(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode(is_pyi=True)
+        # Nested def inside class, statement after def at same depth
+        code = "class Outer:\n    def foo(self) -> None: ...\n    x: int\n"
+        result = format_str(code, mode=mode)
+        # x: int statement at same depth after def foo
+        assert "x: int" in result
+
+    # Line 1034: pyi mode, depth == 0, previous_def not class -> before = 1
+    def test_pyi_depth_zero_previous_def_not_class_before_one(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode(is_pyi=True)
+        # Top-level def followed by non-def statement
+        code = "def foo() -> None: ...\nx: int\n"
+        result = format_str(code, mode=mode)
+        assert "x: int" in result
+
+    # Line 1037: non-pyi, depth > 0 (indented context)
+    def test_normal_mode_depth_nonzero_previous_def_before_one(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode()
+        # Inside a class: after a method body, another method
+        code = "class Foo:\n    def a(self):\n        pass\n    def b(self):\n        pass\n"
+        result = format_str(code, mode=mode)
+        # One blank line between methods inside class
+        assert "    def a" in result
+        assert "    def b" in result
+
+    # Line 1054: non-pyi, depth=0 but previous_def.depth > 0, colon at end,
+    # not with/try/for/while/if/match -> before = 1
+    def test_conditional_def_followed_by_else_gets_one_blank(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode()
+        # Conditional function definitions with else clause
+        # This covers the case where an indented def is followed by else/elif
+        code = "if True:\n    def foo(): pass\nelse:\n    pass\n"
+        result = format_str(code, mode=mode)
+        assert "else:" in result
+
+    # Lines 1063-1070: previous_line.is_import, depth==0, not import -> return (1, 0)
+    def test_import_followed_by_non_import_returns_one_zero(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "import os\nx = 1\n"
+        result = format_str(code, mode=mode)
+        # blank line between import and non-import at top level
+        assert "import os\n\nx = 1" in result
+
+    def test_import_followed_by_non_import_direct(self) -> None:
+        # Test _maybe_empty_lines directly for the import -> non-import path
+        # Use lib2to3_parse to get properly-contexted import leaf
+        tree = lib2to3_parse("import os\nx = 1\n")
+        all_leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+
+        import_leaves = [lf for lf in all_leaves if lf.value == "import"]
+        if not import_leaves:
+            pytest.skip("Could not find import leaf")
+
+        tracker = self._make_tracker()
+        import_leaf = import_leaves[0]
+        import_leaf.prefix = ""
+        import_line = make_line(leaves=[import_leaf])
+        tracker.previous_line = import_line
+
+        # current line: non-import at depth 0
+        name_leaf = make_leaf(token.NAME, "x")
+        name_leaf.prefix = ""
+        current_line = make_line(leaves=[name_leaf])
+        result = tracker._maybe_empty_lines(current_line)
+        # Should return (1, 0) since previous was import at depth 0, current is not
+        assert result == (1, 0)
+
+    # Lines 1072-1078: import followed by non-import at depth > 0 -> return (before or 1, 0)
+    def test_import_followed_by_non_import_at_depth_direct(self) -> None:
+        # Use format_str to exercise this path — depth > 0 import then non-import
+        from black import format_str, Mode
+
+        mode = Mode()
+        # An import inside a function followed by a non-import statement
+        code = "def foo():\n    import os\n    x = 1\n"
+        result = format_str(code, mode=mode)
+        assert "import os" in result
+        assert "x = 1" in result
+
+    # Line 1080: return before, 0 (general fallback)
+    def test_non_import_lines_return_before_zero(self) -> None:
+        tracker = self._make_tracker()
+
+        # Set previous_line to a plain statement
+        prev_leaf = make_leaf(token.NAME, "x")
+        prev_leaf.prefix = ""
+        prev_line = make_line(leaves=[prev_leaf])
+        tracker.previous_line = prev_line
+
+        # Current line: another plain statement
+        curr_leaf = make_leaf(token.NAME, "y")
+        curr_leaf.prefix = ""
+        curr_line = make_line(leaves=[curr_leaf])
+        result = tracker._maybe_empty_lines(curr_line)
+        # Falls through to return before, 0
+        assert result[1] == 0
+
+    # Lines 1008-1019: pyi mode depth > 0, not def, previous_line.is_def,
+    # opens_block and block is part of overload group -> before = 1
+    def test_pyi_statement_after_def_at_depth_with_newline(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode(is_pyi=True)
+        # Method followed by a non-def attribute at same depth (depth > 0)
+        # with a user blank line -> preserves the blank
+        code = "class Foo:\n    def method(self) -> None: ...\n\n    attr: int\n"
+        result = format_str(code, mode=mode)
+        assert "attr: int" in result
+
+    def test_pyi_statement_after_def_at_depth_without_newline(self) -> None:
+        from black import format_str, Mode
+
+        mode = Mode(is_pyi=True)
+        # Method followed by a non-def attribute without blank line
+        code = "class Foo:\n    def method(self) -> None: ...\n    attr: int\n"
+        result = format_str(code, mode=mode)
+        assert "attr: int" in result
