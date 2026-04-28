@@ -1,4 +1,5 @@
 """Tests for black.trans module."""
+from collections.abc import Iterator
 from typing import Literal
 
 import pytest
@@ -16,7 +17,9 @@ from black.trans import (
     StringParenWrapper,
     StringParser,
     StringSplitter,
+    StringTransformer,
     TErr,
+    TMatchResult,
     _toggle_fexpr_quotes,
     fstring_contains_expr,
     handle_is_simple_look_up_prev,
@@ -3325,3 +3328,89 @@ class TestStringMergerDoMatch:
         assert isinstance(result, Ok)
         indices = result.ok()
         assert len(indices) == 2
+
+
+class _ConcreteStringTransformer(StringTransformer):
+    """Minimal concrete subclass for testing StringTransformer.__call__."""
+
+    def __init__(
+        self,
+        match_result: TMatchResult,
+        transform_results: list,
+        line_length: int = 88,
+        normalize_strings: bool = True,
+    ) -> None:
+        super().__init__(line_length, normalize_strings)
+        self._match_result = match_result
+        self._transform_results = transform_results
+
+    def do_match(self, line: Line) -> TMatchResult:
+        return self._match_result
+
+    def do_transform(self, line: Line, string_indices: list) -> Iterator:
+        yield from self._transform_results
+
+
+class TestStringTransformerCall:
+    def test_call_raises_when_no_string_leaves(self) -> None:
+        # Line with no STRING token → CannotTransform raised immediately (lines 291-292)
+        transformer = _ConcreteStringTransformer(
+            match_result=Ok([0]),
+            transform_results=[],
+        )
+        line = make_line("x = 1\n")
+        mode = Mode()
+        with pytest.raises(CannotTransform, match="no strings"):
+            list(transformer(line, [], mode))
+
+    def test_call_raises_when_do_match_returns_err(self) -> None:
+        # do_match returns Err → CannotTransform raised (lines 296-301)
+        cant = CannotTransform("no match")
+        transformer = _ConcreteStringTransformer(
+            match_result=Err(cant),
+            transform_results=[],
+        )
+        line = make_line('x = "hello"\n')
+        mode = Mode()
+        with pytest.raises(CannotTransform, match="does not recognize"):
+            list(transformer(line, [], mode))
+
+    def test_call_raises_when_do_transform_yields_err(self) -> None:
+        # do_transform yields an Err → CannotTransform raised (lines 306-310)
+        line = make_line('x = "hello"\n')
+        cant = CannotTransform("transform failed")
+        transformer = _ConcreteStringTransformer(
+            match_result=Ok([0]),
+            transform_results=[Err(cant)],
+        )
+        mode = Mode()
+        with pytest.raises(CannotTransform, match="failed while attempting"):
+            list(transformer(line, [], mode))
+
+    def test_call_yields_lines_on_success(self) -> None:
+        # do_match returns Ok, do_transform yields Ok(line) → line yielded (lines 303, 305, 311-312)
+        src_line = make_line('x = "hello"\n')
+        transformed_line = make_line('x = "world"\n')
+        transformer = _ConcreteStringTransformer(
+            match_result=Ok([0]),
+            transform_results=[Ok(transformed_line)],
+        )
+        mode = Mode()
+        results = list(transformer(src_line, [], mode))
+        assert len(results) == 1
+        assert results[0] is transformed_line
+
+    def test_call_yields_multiple_lines_on_success(self) -> None:
+        # do_transform yields multiple Ok(line) results → all lines yielded
+        src_line = make_line('x = "hello"\n')
+        line1 = make_line('x = "a"\n')
+        line2 = make_line('x = "b"\n')
+        transformer = _ConcreteStringTransformer(
+            match_result=Ok([0]),
+            transform_results=[Ok(line1), Ok(line2)],
+        )
+        mode = Mode()
+        results = list(transformer(src_line, [], mode))
+        assert len(results) == 2
+        assert results[0] is line1
+        assert results[1] is line2
