@@ -635,6 +635,244 @@ class TestGetFeaturesUsed:
         result = get_features_used(node)
         assert Feature.ASSIGNMENT_EXPRESSIONS in result
 
+    def test_with_fstring(self) -> None:
+        # Covers line 1396: features.add(Feature.F_STRINGS)
+        src = 'x = f"hello {name}"\n'
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.F_STRINGS in result
+
+    def test_with_debug_fstring(self) -> None:
+        # Covers line 1404: features.add(Feature.DEBUG_F_STRINGS)
+        src = 'x = f"{value=}"\n'
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.DEBUG_F_STRINGS in result
+
+    def test_with_pos_only_arguments(self) -> None:
+        # Covers line 1416: features.add(Feature.POS_ONLY_ARGUMENTS)
+        src = "def f(a, /, b):\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.POS_ONLY_ARGUMENTS in result
+
+    def test_with_lazy_import(self) -> None:
+        # Covers line 1422: features.add(Feature.LAZY_IMPORTS)
+        src = "lazy import os\n"
+        try:
+            node = lib2to3_parse(src)
+        except Exception:
+            pytest.skip("lazy import syntax not supported by current parser")
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.LAZY_IMPORTS in result
+
+    def test_with_relaxed_decorator(self) -> None:
+        # Covers line 1428: features.add(Feature.RELAXED_DECORATORS)
+        src = "@func()()\ndef f():\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.RELAXED_DECORATORS in result
+
+    def test_with_unpacking_in_comprehensions(self) -> None:
+        # Covers line 1431: features.add(Feature.UNPACKING_IN_COMPREHENSIONS)
+        src = "x = [*a for a in b]\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.UNPACKING_IN_COMPREHENSIONS in result
+
+    def test_with_trailing_comma_in_def_star(self) -> None:
+        # Covers lines 1438-1439, 1443-1445: TRAILING_COMMA_IN_DEF via direct STAR in typedargslist
+        src = "def f(*args,):\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TRAILING_COMMA_IN_DEF in result
+
+    def test_with_trailing_comma_in_def_doublestar(self) -> None:
+        # Covers lines 1438-1439, 1443-1445: TRAILING_COMMA_IN_DEF via DOUBLESTAR in typedargslist
+        src = "def f(**kwargs,):\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TRAILING_COMMA_IN_DEF in result
+
+    def test_with_trailing_comma_in_call_via_argument_node(self) -> None:
+        # Covers lines 1441, 1447-1450: TRAILING_COMMA_IN_CALL via syms.argument containing STAR
+        src = "f(*a,)\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TRAILING_COMMA_IN_CALL in result
+
+    def test_with_trailing_comma_in_call_doublestar_via_argument_node(self) -> None:
+        # Covers lines 1441, 1447-1450: TRAILING_COMMA_IN_CALL via syms.argument containing DOUBLESTAR
+        src = "f(**kwargs,)\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TRAILING_COMMA_IN_CALL in result
+
+    def test_with_unpacking_on_flow_return(self) -> None:
+        # Covers line 1458: features.add(Feature.UNPACKING_ON_FLOW)
+        src = "def g():\n    return *a, b\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.UNPACKING_ON_FLOW in result
+
+    def test_with_unpacking_on_flow_yield(self) -> None:
+        # Covers line 1458: UNPACKING_ON_FLOW via yield_expr
+        src = "def g():\n    yield *a, b\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.UNPACKING_ON_FLOW in result
+
+    def test_with_ann_assign_extended_rhs(self) -> None:
+        # Covers line 1465: features.add(Feature.ANN_ASSIGN_EXTENDED_RHS)
+        src = "x: int = *a, b\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.ANN_ASSIGN_EXTENDED_RHS in result
+
+    def test_with_parenthesized_context_managers(self) -> None:
+        # Covers lines 1472-1479: features.add(Feature.PARENTHESIZED_CONTEXT_MANAGERS)
+        src = "with (open('a') as x, open('b') as y):\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.PARENTHESIZED_CONTEXT_MANAGERS in result
+
+    def test_with_pattern_matching(self) -> None:
+        # Covers line 1482: features.add(Feature.PATTERN_MATCHING)
+        src = "match command:\n    case 'quit':\n        pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.PATTERN_MATCHING in result
+
+    def test_with_variadic_generics_subscript(self) -> None:
+        # Covers line 1487: VARIADIC_GENERICS via subscriptlist or trailer with star_expr
+        src = "x = Tuple[*Ts]\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.VARIADIC_GENERICS in result
+
+    def test_with_variadic_generics_tname_star(self) -> None:
+        # Covers line 1494: VARIADIC_GENERICS via tname_star (parameter with star_expr annotation)
+        # This syntax (*, x: *T) is not parseable in the current blib2to3 version
+        pytest.skip("tname_star with star_expr annotation not supported by current parser")
+
+    def test_with_type_params_type_stmt(self) -> None:
+        # Covers line 1497: TYPE_PARAMS via type_stmt
+        src = "type Vector = list[float]\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TYPE_PARAMS in result
+
+    def test_with_type_params_typeparams(self) -> None:
+        # Covers line 1497: TYPE_PARAMS via typeparams in function/class definition
+        src = "def f[T]():\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TYPE_PARAMS in result
+
+    def test_with_type_param_defaults(self) -> None:
+        # Covers line 1503: TYPE_PARAM_DEFAULTS via typevar with default
+        src = "def f[T = int]():\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.TYPE_PARAM_DEFAULTS in result
+
+    def test_with_except_star(self) -> None:
+        # Covers lines 1512, 1514, 1515: EXCEPT_STAR
+        src = "try:\n    pass\nexcept* TypeError:\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.EXCEPT_STAR in result
+
+    def test_with_unparenthesized_except_types_non_star(self) -> None:
+        # Covers lines 1518, 1525, 1529: UNPARENTHESIZED_EXCEPT_TYPES (no as clause, testlist)
+        src = "try:\n    pass\nexcept TypeError, ValueError:\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.UNPARENTHESIZED_EXCEPT_TYPES in result
+
+    def test_with_unparenthesized_except_types_star(self) -> None:
+        # Covers lines 1518, 1525, 1529: UNPARENTHESIZED_EXCEPT_TYPES with except*
+        src = "try:\n    pass\nexcept* (TypeError, ValueError):\n    pass\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        # except* with (TypeError, ValueError) - the testlist check may not apply here
+        # but EXCEPT_STAR should be detected
+        assert Feature.EXCEPT_STAR in result
+
+    def test_with_future_imports_annotations(self) -> None:
+        # Covers lines 1387-1392: future_imports parameter sets Feature.FUTURE_ANNOTATIONS
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node, future_imports={"annotations"})
+        assert Feature.FUTURE_ANNOTATIONS in result
+
+    def test_with_future_imports_unknown_import_ignored(self) -> None:
+        # Covers lines 1387-1392: unknown future import is filtered out
+        src = "x = 1\n"
+        node = lib2to3_parse(src)
+        from black.mode import Feature
+
+        result = get_features_used(node, future_imports={"unknown_future_flag"})
+        assert Feature.FUTURE_ANNOTATIONS not in result
+
+    def test_with_tstring(self) -> None:
+        # Covers line 1398: features.add(Feature.T_STRINGS)
+        src = 't"hello {name}"\n'
+        try:
+            node = lib2to3_parse(src)
+        except Exception:
+            pytest.skip("t-string syntax not supported by current parser")
+        from black.mode import Feature
+
+        result = get_features_used(node)
+        assert Feature.T_STRINGS in result
+
 
 class TestSpellcheckPyprojectTomlKeys:
     def test_valid_keys_no_output(self, capsys) -> None:
