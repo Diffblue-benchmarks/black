@@ -2387,3 +2387,38 @@ class TestBaseStringSplitterValidate:
         result = short_splitter._validate(line, string_idx)
         assert isinstance(result, Ok)
         assert result.ok() is None
+
+
+class TestBaseStringSplitterDoMatch:
+    """Tests for BaseStringSplitter.do_match covering the main execution paths."""
+
+    def test_do_match_returns_err_when_do_splitter_match_fails(self) -> None:
+        # A line with no string causes do_splitter_match to return Err,
+        # which do_match propagates immediately without calling _validate.
+        splitter = StringSplitter(line_length=88, normalize_strings=False)
+        line = make_line("x = 1\n")
+        result = splitter.do_match(line)
+        assert isinstance(result, Err)
+        assert "string" in str(result.err()).lower()
+
+    def test_do_match_returns_err_from_validate_when_string_is_too_short(self) -> None:
+        # A short standalone string passes do_splitter_match (returns Ok([0])),
+        # but _validate returns Err because the string is not responsible for
+        # exceeding the line length. do_match should return that validation Err.
+        splitter = StringSplitter(line_length=88, normalize_strings=False)
+        line = make_line('"short"\n')
+        result = splitter.do_match(line)
+        assert isinstance(result, Err)
+        assert "not what is causing" in str(result.err())
+
+    def test_do_match_returns_ok_match_result_when_all_checks_pass(self) -> None:
+        # A long string in an assignment passes both do_splitter_match and
+        # _validate checks. do_match should return the Ok match result.
+        wrapper = StringParenWrapper(line_length=88, normalize_strings=False)
+        long_value = "a " * 50  # 100 chars, clearly over any offset-adjusted limit
+        line = make_line(f'x = "{long_value}"\n')
+        result = wrapper.do_match(line)
+        assert isinstance(result, Ok)
+        string_indices = result.ok()
+        assert string_indices is not None
+        assert len(string_indices) == 1
