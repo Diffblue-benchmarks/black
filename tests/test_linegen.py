@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import Mock
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise
 from black.lines import Line
 from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
@@ -576,6 +576,28 @@ class TestBracketSplitSucceededOrRaise:
         src = "result = func(arg1, arg2, arg3, arg4, arg5, arg6, arg7)\n"
         result = fmt(src, line_length=30)
         assert "result" in result
+
+    def test_empty_body_empty_tail_raises_same_line(self):
+        # Lines 1220-1221: empty body + empty tail → "produced the same line"
+        head = Mock()
+        body = Mock()
+        body.__bool__ = Mock(return_value=False)
+        tail = Mock()
+        tail.__str__ = Mock(return_value="  \n  ")  # strip() yields ""
+
+        with pytest.raises(CannotSplit, match="Splitting brackets produced the same line"):
+            bracket_split_succeeded_or_raise(head, body, tail)
+
+    def test_empty_body_short_tail_raises_not_worth_it(self):
+        # Lines 1223-1227: empty body + short non-empty tail → "not worth it"
+        head = Mock()
+        body = Mock()
+        body.__bool__ = Mock(return_value=False)
+        tail = Mock()
+        tail.__str__ = Mock(return_value=")\n")  # strip() yields ")" (len 1 < 3)
+
+        with pytest.raises(CannotSplit, match="not worth it"):
+            bracket_split_succeeded_or_raise(head, body, tail)
 
 
 # ── delimiter_split ────────────────────────────────────────────────────────
