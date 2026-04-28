@@ -1195,3 +1195,91 @@ class TestStringParenWrapperReturnMatch:
         LL = [ret_leaf]
         result = StringParenWrapper._return_match(LL)
         assert result is None
+
+
+class TestStringParenWrapperDoSplitterMatch:
+    """Tests for StringParenWrapper.do_splitter_match covering uncovered lines."""
+
+    @pytest.fixture
+    def wrapper(self) -> StringParenWrapper:
+        return StringParenWrapper(line_length=88, normalize_strings=False)
+
+    def test_line_ending_with_opening_bracket_returns_terr(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # A line ending with LPAR should be rejected at the opening-bracket guard
+        # Directly build a Line whose last leaf is LPAR to trigger lines 1988-1989
+        from black.lines import Line
+
+        line = Line(mode=Mode())
+        str_leaf = Leaf(token.STRING, '"hello"')
+        lpar_leaf = Leaf(token.LPAR, "(")
+        line.leaves.append(str_leaf)
+        line.leaves.append(lpar_leaf)
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "opening bracket" in str(result.err())
+
+    def test_assignment_with_spaced_string_returns_ok(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # x = "hello world" — _assign_match finds string_idx, string has spaces
+        # so width check is skipped and Ok([string_idx]) is returned (line 2024)
+        line = make_line('x = "hello world"\n')
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert indices is not None
+        assert len(indices) == 1
+
+    def test_return_statement_with_spaced_string_returns_ok(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # return "hello world" — _return_match finds string_idx, returns Ok
+        all_lines = make_all_lines('def f():\n    return "hello world"\n')
+        return_line = next(
+            l for l in all_lines if any(leaf.value == "return" for leaf in l.leaves)
+        )
+        result = wrapper.do_splitter_match(return_line)
+        assert isinstance(result, Ok)
+        assert result.ok() is not None
+
+    def test_trailing_comma_string_returns_ok(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # "hello world", — first group returns None, _trailing_comma_tuple_match matches
+        # covering lines 2001, 2002, 2007, 2008, 2010, 2024
+        line = make_line('"hello world",\n')
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Ok)
+
+    def test_no_matching_string_returns_terr(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # func("hello") — no matcher matches; covers lines 2001-2005, 2007 (False), 2026
+        line = make_line('func("hello")\n')
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "non-atomic strings" in str(result.err())
+
+    def test_long_no_space_string_exceeding_width_returns_terr(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # x = "aaa...aaa" where string has no spaces and str_width > max_string_width
+        # line_length=88, depth=0 -> max_string_width = 88 - 4 = 84
+        # string of 85 'a's has str_width=87 (with quotes) > 84
+        # covers lines 2014, 2015, 2017, 2019
+        long_no_space = '"' + "a" * 85 + '"'
+        line = make_line(f"x = {long_no_space}\n")
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "line length" in str(result.err())
+
+    def test_short_no_space_string_within_width_returns_ok(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # x = "short" — string has no spaces but is within the line-length limit
+        # exercises lines 2010, 2014, 2015 (False branch) and falls through to 2024
+        line = make_line('x = "short"\n')
+        result = wrapper.do_splitter_match(line)
+        assert isinstance(result, Ok)
