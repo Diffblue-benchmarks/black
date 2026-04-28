@@ -1382,3 +1382,45 @@ class TestGetBreakIdx:
         string = '"abcdefghijklmnopqrst"'
         result = splitter._get_break_idx(string, 10)
         assert result is None
+
+
+class TestGetIllegalSplitIndices:
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    def test_plain_string_returns_empty_set(self, splitter: StringSplitter) -> None:
+        # No f-expression, no nameescape → both iterators yield nothing
+        result = splitter._get_illegal_split_indices('"hello world"')
+        assert result == set()
+
+    def test_fstring_with_expression_returns_indices(
+        self, splitter: StringSplitter
+    ) -> None:
+        # f-string with expression {x} — indices covering the expression should be illegal
+        # String content (inside quotes): hello {x} — {x} starts at index 7, ends at 9
+        result = splitter._get_illegal_split_indices('f"hello {x}"')
+        assert len(result) > 0
+        # Indices covering {x} — {x} starts at index 8, ends at 10
+        assert 8 in result
+        assert 9 in result
+
+    def test_nameescape_returns_indices(self, splitter: StringSplitter) -> None:
+        # String with \N{SNOWMAN} — the range covering the nameescape should be illegal
+        result = splitter._get_illegal_split_indices('"hello \\N{SNOWMAN} world"')
+        assert len(result) > 0
+        # \N begins at index 7; the whole expression up to closing } is illegal
+        assert 7 in result
+
+    def test_fstring_no_expression_returns_empty_set(
+        self, splitter: StringSplitter
+    ) -> None:
+        # f-prefix but no actual expression in the string
+        result = splitter._get_illegal_split_indices('f"hello world"')
+        assert result == set()
+
+    def test_multiple_fexpressions_all_covered(self, splitter: StringSplitter) -> None:
+        # f-string with two expressions — indices from both should be in the set
+        result = splitter._get_illegal_split_indices('f"a {x} b {y} c"')
+        assert 4 in result  # {x} starts at 4
+        assert 10 in result  # {y} starts at 10
