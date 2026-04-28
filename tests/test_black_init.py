@@ -392,6 +392,86 @@ class TestFormatIpynbString:
         with pytest.raises(NothingChanged):
             format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
 
+    def test_code_cell_reformatted(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "code", "source": ["x=1"]},
+            ],
+        }
+        result = format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
+        result_nb = json.loads(result)
+        assert result_nb["cells"][0]["source"] == ["x = 1"]
+
+    def test_code_cell_reformatted_with_trailing_newline(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "code", "source": ["x=1"]},
+            ],
+        }
+        src_contents = json.dumps(nb) + "\n"
+        result = format_ipynb_string(src_contents, fast=True, mode=mode)
+        assert result.endswith("\n")
+
+    def test_code_cell_already_formatted_raises(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "code", "source": ["x = 1"]},
+            ],
+        }
+        with pytest.raises(NothingChanged):
+            format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
+
+    def test_non_code_cell_raises(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "markdown", "source": ["# Hello"]},
+            ],
+        }
+        with pytest.raises(NothingChanged):
+            format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
+
+    def test_mixed_cells_only_code_cells_reformatted(self) -> None:
+        import json
+
+        mode = Mode()
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "markdown", "source": ["# Hello"]},
+                {"cell_type": "code", "source": ["x=1"]},
+            ],
+        }
+        result = format_ipynb_string(json.dumps(nb), fast=True, mode=mode)
+        result_nb = json.loads(result)
+        assert result_nb["cells"][0]["source"] == ["# Hello"]
+        assert result_nb["cells"][1]["source"] == ["x = 1"]
+
 
 class TestFormatCell:
     def test_formats_simple_cell(self) -> None:
