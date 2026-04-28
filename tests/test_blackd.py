@@ -1,13 +1,16 @@
 """Tests for blackd module."""
 import asyncio
+import logging
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
 
 import pytest
 from multidict import CIMultiDict
 
 import black
 import blackd
+from blackd import main
 from blackd import (
     BLACK_VERSION_HEADER,
     DIFF_HEADER,
@@ -506,3 +509,87 @@ def test_handle_generic_exception_returns_500() -> None:
                 assert "unexpected failure" in text
 
     _run(_test())
+
+
+# ---------------------------------------------------------------------------
+# main (lines 102-108, 117-118)
+# ---------------------------------------------------------------------------
+
+
+def test_main_runs_server_and_closes_loop() -> None:
+    """Lines 102-108, 117-118: main configures logging, creates app, runs server, closes loop."""
+    from click.testing import CliRunner
+
+    mock_loop = MagicMock()
+    mock_loop.is_closed.return_value = False
+
+    with patch("blackd.logging.basicConfig") as mock_basicconfig, patch(
+        "blackd.make_app"
+    ) as mock_make_app, patch("blackd.black.out") as mock_out, patch(
+        "blackd.maybe_use_uvloop", return_value=mock_loop
+    ), patch(
+        "blackd.web.run_app"
+    ) as mock_run_app:
+        runner = CliRunner()
+        result = runner.invoke(main, ["--bind-host", "127.0.0.1", "--bind-port", "9999"])
+
+        assert result.exit_code == 0
+        mock_basicconfig.assert_called_once_with(level=logging.INFO)
+        mock_make_app.assert_called_once()
+        mock_out.assert_called_once()
+        mock_run_app.assert_called_once()
+        # Loop not yet closed → loop.close() must be called
+        mock_loop.is_closed.assert_called_once()
+        mock_loop.close.assert_called_once()
+
+
+def test_main_skips_close_when_loop_already_closed() -> None:
+    """Lines 117-118: main skips loop.close() when the loop is already closed."""
+    from click.testing import CliRunner
+
+    mock_loop = MagicMock()
+    mock_loop.is_closed.return_value = True
+
+    with patch("blackd.logging.basicConfig"), patch("blackd.make_app"), patch(
+        "blackd.black.out"
+    ), patch("blackd.maybe_use_uvloop", return_value=mock_loop), patch(
+        "blackd.web.run_app"
+    ):
+        runner = CliRunner()
+        result = runner.invoke(main, [])
+
+        assert result.exit_code == 0
+        mock_loop.is_closed.assert_called_once()
+        mock_loop.close.assert_not_called()
+
+
+def test_main_passes_cors_origins_and_max_body_size() -> None:
+    """Lines 103: make_app is called with the correct cors_allow_origins and max_body_size."""
+    from click.testing import CliRunner
+
+    mock_loop = MagicMock()
+    mock_loop.is_closed.return_value = True
+
+    with patch("blackd.logging.basicConfig"), patch(
+        "blackd.make_app"
+    ) as mock_make_app, patch("blackd.black.out"), patch(
+        "blackd.maybe_use_uvloop", return_value=mock_loop
+    ), patch(
+        "blackd.web.run_app"
+    ):
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "--cors-allow-origin",
+                "http://example.com",
+                "--max-body-size",
+                "2048",
+            ],
+        )
+
+        assert result.exit_code == 0
+        mock_make_app.assert_called_once_with(
+            cors_allow_origins=("http://example.com",),
+            max_body_size=2048,
+        )
