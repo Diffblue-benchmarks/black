@@ -26,6 +26,7 @@ from black.trans import (
     is_valid_index_factory,
     iter_fexpr_spans,
 )
+from black.lines import Line
 from black.nodes import syms
 from blib2to3.pgen2 import token
 from blib2to3.pytree import Leaf, Node
@@ -1831,3 +1832,132 @@ class TestStringSplitterDoTransform:
         for r in ok_results[:-1]:
             leaves = r.ok().leaves  # type: ignore[union-attr]
             assert any(lf.type == token.STRING for lf in leaves)
+
+
+class TestStringSplitterDoSplitterMatch:
+    """Tests for StringSplitter.do_splitter_match covering uncovered branches."""
+
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    def test_do_splitter_match_simple_string_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Simple standalone string line → Ok with string_idx=0
+        line = make_line('"hello"\n')
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [0]
+
+    def test_do_splitter_match_paren_wrap_preferred_returns_terr(
+        self, splitter: StringSplitter
+    ) -> None:
+        # String in a listmaker context → _prefer_paren_wrap_match returns non-None
+        string_leaf = Leaf(token.STRING, '"hello"')
+        comma_leaf = Leaf(token.COMMA, ",")
+        Node(syms.listmaker, [string_leaf, comma_leaf])
+        line = Line(mode=Mode())
+        line.leaves = [string_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "paren" in str(result.err()).lower()
+
+    def test_do_splitter_match_trailing_comma_outside_brackets_returns_terr(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [STRING, COMMA] outside brackets → TErr about trailing comma tuple
+        string_leaf = Leaf(token.STRING, '"hello"')
+        comma_leaf = Leaf(token.COMMA, ",")
+        line = Line(mode=Mode())
+        line.leaves = [string_leaf, comma_leaf]
+        line.inside_brackets = False
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "comma" in str(result.err()).lower()
+
+    def test_do_splitter_match_no_string_at_start_returns_terr(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line starting with NAME (not a string) → TErr
+        name_leaf = Leaf(token.NAME, "x")
+        line = Line(mode=Mode())
+        line.leaves = [name_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "string" in str(result.err()).lower()
+
+    def test_do_splitter_match_not_in_prefix_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [NAME("not"), NAME("in"), STRING] → idx advances by 2, Ok([2])
+        # The prefix on in_leaf is " " so str(not_leaf) + str(in_leaf) == "not in"
+        not_leaf = Leaf(token.NAME, "not")
+        in_leaf = Leaf(token.NAME, "in", prefix=" ")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        line = Line(mode=Mode())
+        line.leaves = [not_leaf, in_leaf, string_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [2]
+
+    def test_do_splitter_match_operator_prefix_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [PLUS, STRING] → PLUS is a STRING_OPERATOR, idx advances by 1, Ok([1])
+        plus_leaf = Leaf(token.PLUS, "+")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        line = Line(mode=Mode())
+        line.leaves = [plus_leaf, string_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [1]
+
+    def test_do_splitter_match_in_keyword_prefix_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [NAME("in"), STRING] → 'in' keyword branch, idx advances by 1, Ok([1])
+        in_leaf = Leaf(token.NAME, "in")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        line = Line(mode=Mode())
+        line.leaves = [in_leaf, string_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [1]
+
+    def test_do_splitter_match_empty_lpar_prefix_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [empty_LPAR, STRING] → empty LPAR consumed, string at idx=1, Ok([1])
+        lpar_leaf = Leaf(token.LPAR, "")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        line = Line(mode=Mode())
+        line.leaves = [lpar_leaf, string_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [1]
+
+    def test_do_splitter_match_string_with_comma_inside_brackets_returns_ok(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [STRING, COMMA] inside brackets → trailing comma allowed, Ok([0])
+        string_leaf = Leaf(token.STRING, '"hello"')
+        comma_leaf = Leaf(token.COMMA, ",")
+        line = Line(mode=Mode())
+        line.leaves = [string_leaf, comma_leaf]
+        line.inside_brackets = True
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Ok)
+        assert result.ok() == [0]
+
+    def test_do_splitter_match_extra_leaves_after_string_returns_terr(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Line [STRING, NAME] → extra non-comma leaf after string → TErr
+        string_leaf = Leaf(token.STRING, '"hello"')
+        name_leaf = Leaf(token.NAME, "extra")
+        line = Line(mode=Mode())
+        line.leaves = [string_leaf, name_leaf]
+        result = splitter.do_splitter_match(line)
+        assert isinstance(result, Err)
+        assert "does not end" in str(result.err()).lower()
