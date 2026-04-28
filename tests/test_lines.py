@@ -780,6 +780,84 @@ class TestIsLineShortEnough:
         line = make_line(leaves=[leaf])
         assert is_line_short_enough(line, mode=mode, line_str="x") is True
 
+    def _parse_to_line(
+        self, code: str, inside_brackets: bool = False
+    ) -> tuple["Line", "Mode"]:
+        """Helper: parse code, build a Line with bracket_depth set on leaves."""
+        tree = lib2to3_parse(code)
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+        mode = make_mode(line_length=88)
+        line = Line(mode=mode, inside_brackets=inside_brackets)
+        for leaf in leaves:
+            if leaf.value:
+                try:
+                    line.append(leaf)
+                except Exception:
+                    pass
+        return line, mode
+
+    def test_multiline_first_segment_too_long_returns_false(self) -> None:
+        # line_str contains \n; first segment exceeds line_length
+        line, _ = self._parse_to_line("x = 1\n")
+        mode = make_mode(line_length=5)
+        line_str = "this_is_a_very_long_first_line\nshort"
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
+    def test_multiline_last_segment_too_long_returns_false(self) -> None:
+        # line_str contains \n; last segment exceeds line_length
+        line, _ = self._parse_to_line("x = 1\n")
+        mode = make_mode(line_length=5)
+        line_str = "short\nthis_is_a_very_long_last_line"
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
+    def test_multiline_no_mls_leaf_returns_true(self) -> None:
+        # line_str contains \n but no leaf is a multiline string → empty contexts → True
+        line, mode = self._parse_to_line("x = 1\n")
+        line_str = "x = 1\n# continuation"
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is True
+
+    def test_simple_mls_no_commas_returns_true(self) -> None:
+        # Single multiline string assigned directly, no commas
+        line, mode = self._parse_to_line('x = """\nhello\nworld\n"""\n')
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is True
+
+    def test_mls_in_list_with_comma_returns_false(self) -> None:
+        # Multiline string in a list followed by a comma → force split
+        line, mode = self._parse_to_line('result = ["""\nhello\n""", 1]\n')
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
+    def test_mls_in_function_call_no_comma_returns_true(self) -> None:
+        # Multiline string as sole argument in function call (no comma)
+        line, mode = self._parse_to_line('foo("""\nhello\n""")\n')
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is True
+
+    def test_two_mls_returns_false(self) -> None:
+        # More than one multiline string on the same line → force split
+        line, mode = self._parse_to_line(
+            'x = """\nhello\n""" + """\nworld\n"""\n'
+        )
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
+    def test_mls_in_ternary_returns_false(self) -> None:
+        # Multiline string in ternary expression → keep parenthesized → False
+        line, mode = self._parse_to_line(
+            'x = """\nhello\n""" if cond else "other"\n'
+        )
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
+    def test_mls_in_dict_value_returns_false(self) -> None:
+        # Multiline string as dict value (dictsetmaker parent) → keep parenthesized → False
+        line, mode = self._parse_to_line(
+            'x = {"a": """\nhello\n""", "b": 1}\n'
+        )
+        line_str = line_to_string(line)
+        assert is_line_short_enough(line, mode=mode, line_str=line_str) is False
+
 
 class TestCanBeSplit:
     def test_single_leaf_cannot_be_split(self) -> None:
