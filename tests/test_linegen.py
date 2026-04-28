@@ -5,8 +5,9 @@ via the black.format_str API.
 import pytest
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline
-from black.nodes import syms
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit
+from black.lines import Line
+from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
 from blib2to3.pgen2 import token
 
@@ -602,6 +603,83 @@ class TestStandaloneCommentSplit:
         src = "foo(\n    arg1,\n    # comment\n    arg2,\n)\n"
         result = fmt(src)
         assert "# comment" in result
+
+    def test_raises_cannot_split_when_no_standalone_comments(self):
+        # Lines 1457-1458: CannotSplit raised for lines without standalone comments
+        mode = Mode()
+        line = Line(mode=mode)
+        name_leaf = Leaf(token.NAME, "x")
+        line.leaves.append(name_leaf)
+
+        with pytest.raises(CannotSplit):
+            list(standalone_comment_split(line, features=[], mode=mode))
+
+    def test_splits_line_with_single_standalone_comment(self):
+        # Lines 1460-1484: single STANDALONE_COMMENT leaf is yielded as one line
+        mode = Mode()
+        line = Line(mode=mode)
+        comment_leaf = Leaf(STANDALONE_COMMENT, "# comment")
+        line.leaves.append(comment_leaf)
+
+        result = list(standalone_comment_split(line, features=[], mode=mode))
+        assert len(result) == 1
+        assert result[0].is_comment
+
+    def test_splits_name_then_standalone_comment_into_two_lines(self):
+        # Lines 1467-1475: ValueError path when STANDALONE_COMMENT follows content
+        # append_safe raises ValueError, causing a line break before the comment
+        mode = Mode()
+        line = Line(mode=mode)
+        name_leaf = Leaf(token.NAME, "x")
+        comment_leaf = Leaf(STANDALONE_COMMENT, "# standalone")
+        line.leaves.append(name_leaf)
+        line.leaves.append(comment_leaf)
+
+        result = list(standalone_comment_split(line, features=[], mode=mode))
+        assert len(result) == 2
+        # first line has the name leaf
+        assert result[0].leaves[0].type == token.NAME
+        # second line is the standalone comment
+        assert result[1].is_comment
+
+    def test_splits_standalone_comment_then_name_into_two_lines(self):
+        # Lines 1467-1475: ValueError path when NAME follows STANDALONE_COMMENT
+        # current_line.is_comment is True so append_safe raises ValueError
+        mode = Mode()
+        line = Line(mode=mode)
+        comment_leaf = Leaf(STANDALONE_COMMENT, "# standalone")
+        name_leaf = Leaf(token.NAME, "y")
+        line.leaves.append(comment_leaf)
+        line.leaves.append(name_leaf)
+
+        result = list(standalone_comment_split(line, features=[], mode=mode))
+        assert len(result) == 2
+        assert result[0].is_comment
+        assert result[1].leaves[0].type == token.NAME
+
+    def test_comments_after_leaf_are_appended(self):
+        # Lines 1480-1481: inline comments attached to a leaf are processed
+        mode = Mode()
+        line = Line(mode=mode)
+        comment_leaf = Leaf(STANDALONE_COMMENT, "# main comment")
+        line.leaves.append(comment_leaf)
+        # attach an inline comment after the leaf via the comments dict
+        inline_comment = Leaf(token.COMMENT, "# inline")
+        line.comments[id(comment_leaf)] = [inline_comment]
+
+        result = list(standalone_comment_split(line, features=[], mode=mode))
+        assert len(result) >= 1
+
+    def test_empty_trailing_line_not_yielded(self):
+        # Lines 1483-1484: only non-empty current_line is yielded at the end
+        mode = Mode()
+        line = Line(mode=mode)
+        comment_leaf = Leaf(STANDALONE_COMMENT, "# only")
+        line.leaves.append(comment_leaf)
+
+        result = list(standalone_comment_split(line, features=[], mode=mode))
+        for r in result:
+            assert bool(r)  # all yielded lines must be non-empty
 
 
 # ── normalize_invisible_parens ─────────────────────────────────────────────
