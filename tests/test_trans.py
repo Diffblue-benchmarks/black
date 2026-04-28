@@ -1648,3 +1648,186 @@ class TestStringSplitterMaybeAppendStringOperators:
         assert first_line is not None
         plus_leaves = [lf for lf in first_line.leaves if lf.type == token.PLUS]
         assert len(plus_leaves) == 1
+
+
+class TestStringSplitterDoTransform:
+    """Direct tests for StringSplitter.do_transform covering uncovered lines."""
+
+    @pytest.fixture
+    def splitter_88(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=False)
+
+    @pytest.fixture
+    def splitter_30(self) -> StringSplitter:
+        return StringSplitter(line_length=30, normalize_strings=False)
+
+    @pytest.fixture
+    def splitter_20(self) -> StringSplitter:
+        return StringSplitter(line_length=20, normalize_strings=False)
+
+    @pytest.fixture
+    def splitter_4(self) -> StringSplitter:
+        return StringSplitter(line_length=4, normalize_strings=False)
+
+    def test_do_transform_max_break_width_negative_yields_terr(
+        self, splitter_4: StringSplitter
+    ) -> None:
+        # Covers lines 1586-1591: max_break_width = 4 - 1 - 1*4 = -1 < 0
+        all_lines = make_all_lines('def f():\n    "hello world"\n')
+        string_line = next(
+            ln for ln in all_lines if any(lf.type == token.STRING for lf in ln.leaves)
+        )
+        assert string_line.depth == 1
+        string_idx = next(
+            i for i, lf in enumerate(string_line.leaves) if lf.type == token.STRING
+        )
+        from black.rusty import Err as _Err
+
+        results = list(splitter_4.do_transform(string_line, [string_idx]))
+        assert len(results) == 1
+        assert isinstance(results[0], _Err)
+
+    def test_do_transform_fstring_with_expr_drops_pointless_prefix(
+        self, splitter_30: StringSplitter
+    ) -> None:
+        # Covers lines 1535, 1679-1680, 1698-1699: drop_pointless_f_prefix=True
+        # f-string with a real f-expression; substrings without expressions lose 'f'
+        src = 'f"hello {name} world how are you doing today, friend"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, lf in enumerate(line.leaves) if lf.type == token.STRING
+        )
+        results = list(splitter_30.do_transform(line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 2
+        # At least one split result should have dropped the 'f' prefix
+        all_values = [r.ok().leaves[0].value for r in ok_results if r.ok()]  # type: ignore[union-attr]
+        has_non_f_substring = any(not v.startswith("f") for v in all_values)
+        assert has_non_f_substring
+
+    def test_do_transform_string_followed_by_comma_fits_on_last_line(
+        self, splitter_30: StringSplitter
+    ) -> None:
+        # Covers lines 1713-1730: string_idx+1 is COMMA → fits on same line
+        # The last yielded line includes both the rest_leaf and the trailing comma
+        src = '(\n    "hello world how are you doing today",\n)\n'
+        lines = make_all_lines(src)
+        string_line = next(
+            ln for ln in lines if any(lf.type == token.STRING for lf in ln.leaves)
+        )
+        string_idx = next(
+            i for i, lf in enumerate(string_line.leaves) if lf.type == token.STRING
+        )
+        # Confirm there's a COMMA leaf after the string
+        assert string_line.leaves[string_idx + 1].type == token.COMMA
+        results = list(splitter_30.do_transform(string_line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 1
+        # Last line must include the comma leaf
+        last_line = ok_results[-1].ok()
+        assert last_line is not None
+        leaf_types = [lf.type for lf in last_line.leaves]
+        assert token.COMMA in leaf_types
+
+    def test_do_transform_string_in_parens_separate_lines_branch(
+        self, splitter_20: StringSplitter
+    ) -> None:
+        # Covers lines 1734-1739: string+RPAR where temp_value > max_last_string_column
+        # A string with no spaces can't be algorithmically split; while loop breaks early.
+        # rest_value + ')' then exceeds max_last_string_column.
+        src = '(\n    "abcdefghijklmnopqrst"\n)\n'
+        lines = make_all_lines(src)
+        string_line = next(
+            ln for ln in lines if any(lf.type == token.STRING for lf in ln.leaves)
+        )
+        string_idx = next(
+            i for i, lf in enumerate(string_line.leaves) if lf.type == token.STRING
+        )
+        # Leaf after string is RPAR, not COMMA
+        assert string_line.leaves[string_idx + 1].type == token.RPAR
+        results = list(splitter_20.do_transform(string_line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        # Should yield two lines: one for the string, one for the RPAR
+        assert len(ok_results) == 2
+        last_line = ok_results[-1].ok()
+        assert last_line is not None
+        assert last_line.leaves[0].type == token.RPAR
+
+    def test_do_transform_standalone_string_as_last_leaf(
+        self, splitter_88: StringSplitter
+    ) -> None:
+        # Covers lines 1741-1744: string is the last leaf, copies line comments
+        src = '"hello world short string"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, lf in enumerate(line.leaves) if lf.type == token.STRING
+        )
+        results = list(splitter_88.do_transform(line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) == 1
+        last_line = ok_results[-1].ok()
+        assert last_line is not None
+        # last_line should have the string leaf
+        string_leaves = [lf for lf in last_line.leaves if lf.type == token.STRING]
+        assert len(string_leaves) == 1
+
+    def test_do_transform_hack_adjusts_break_idx_for_empty_custom_split(
+        self, splitter_88: StringSplitter
+    ) -> None:
+        # Covers lines 1664-1677: use_custom_breakpoints=True, csplit.has_prefix=False,
+        # next_value == prefix + QUOTE (i.e. the custom split produces an empty substring).
+        # An f-string without a real f-expression is used; prefix="f", QUOTE='"'.
+        # A custom split at break_idx=1 gives rest_value[:1]="f", so
+        # next_value = "f" + '"' == prefix + QUOTE → hack increments break_idx to 2.
+        src = 'f"hello world how are you doing today"\n'
+        line = make_line(src)
+        string_val = line.leaves[0].value
+        # Two custom splits so more_splits_should_be_made() is True on first check
+        splitter_88.add_custom_splits(
+            string_val, [CustomSplit(False, 1), CustomSplit(False, 7)]
+        )
+        results = list(splitter_88.do_transform(line, [0]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 1
+        # First result is the empty f-string produced after hack adjusted break_idx
+        first_val = ok_results[0].ok().leaves[0].value  # type: ignore[union-attr]
+        assert first_val == 'f""'
+
+    def test_do_transform_fallback_to_custom_splits_when_no_space(
+        self, splitter_88: StringSplitter
+    ) -> None:
+        # Covers lines 1635-1640: algorithmic split can't find a space,
+        # falls back to custom splits when some csplit.break_idx > max_break_width.
+        # String has no spaces; register two custom splits where one exceeds max_break_width=87
+        # so use_custom_breakpoints starts False.  When _get_break_idx returns None,
+        # the code resets and enables custom breakpoints.
+        long_str = "a" * 98  # 100 chars total with quotes, no spaces
+        src = f'"{long_str}"\n'
+        line = make_line(src)
+        string_val = line.leaves[0].value
+        # break_idx=90 > max_break_width=87 → use_custom_breakpoints=False initially
+        splitter_88.add_custom_splits(
+            string_val, [CustomSplit(False, 90), CustomSplit(False, 50)]
+        )
+        results = list(splitter_88.do_transform(line, [0]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        # After fallback, custom splits are applied → two Ok lines
+        assert len(ok_results) == 2
+
+    def test_do_transform_algorithmic_split_covers_setup_and_loop(
+        self, splitter_30: StringSplitter
+    ) -> None:
+        # Covers lines 1517-1529, 1539-1546, 1561, 1581-1604, 1617-1645, 1648, 1683-1694
+        # A long string with spaces triggers the full algorithmic splitting loop.
+        src = '"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, lf in enumerate(line.leaves) if lf.type == token.STRING
+        )
+        results = list(splitter_30.do_transform(line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 2
+        # All split lines should be string leaves
+        for r in ok_results[:-1]:
+            leaves = r.ok().leaves  # type: ignore[union-attr]
+            assert any(lf.type == token.STRING for lf in leaves)
