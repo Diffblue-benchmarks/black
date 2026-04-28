@@ -2409,3 +2409,105 @@ class TestEmptyLineTrackerIsInCurrentGroup:
         decorator_leaves = list(decorated.children[0].leaves())
         deco_line = make_line(leaves=decorator_leaves, depth=0)
         assert tracker._is_in_current_group(deco_line) is True
+
+
+def _find_lsqb(node: Node) -> Leaf | None:
+    """Walk tree and return first LSQB leaf."""
+    if isinstance(node, Leaf) and node.type == token.LSQB:
+        return node
+    if hasattr(node, "children"):
+        for child in node.children:
+            result = _find_lsqb(child)
+            if result is not None:
+                return result
+    return None
+
+
+def _find_leaf_by_value(node, value: str) -> Leaf | None:
+    """Walk tree and return the first leaf with the given value."""
+    if isinstance(node, Leaf) and node.value == value:
+        return node
+    if hasattr(node, "children"):
+        for child in node.children:
+            result = _find_leaf_by_value(child, value)
+            if result is not None:
+                return result
+    return None
+
+
+def _make_line_with_open_lsqb(lsqb: Leaf) -> Line:
+    """Return a Line whose bracket_tracker acts as if inside `lsqb`."""
+    line = Line(mode=make_mode())
+    line.bracket_tracker.depth = 1
+    line.bracket_tracker.bracket_match[(0, token.RSQB)] = lsqb
+    return line
+
+
+class TestIsComplexSubscript:
+    def test_no_open_bracket_returns_false(self) -> None:
+        # open_lsqb is None when bracket_tracker has no open square bracket
+        line = make_line()
+        leaf = make_leaf(token.NAME, "x")
+        assert line.is_complex_subscript(leaf) is False
+
+    def test_simple_name_subscript_returns_false(self) -> None:
+        # a[b] - subscript_start is a Leaf, no TEST_DESCENDANTS -> False
+        tree = lib2to3_parse("a[b]\n")
+        lsqb = _find_lsqb(tree)
+        leaf_b = _find_leaf_by_value(tree, "b")
+        line = _make_line_with_open_lsqb(lsqb)
+        assert line.is_complex_subscript(leaf_b) is False
+
+    def test_arith_expr_subscript_returns_true(self) -> None:
+        # a[b + c] - subscript_start is arith_expr node in TEST_DESCENDANTS -> True
+        tree = lib2to3_parse("a[b + c]\n")
+        lsqb = _find_lsqb(tree)
+        leaf_b = _find_leaf_by_value(tree, "b")
+        line = _make_line_with_open_lsqb(lsqb)
+        assert line.is_complex_subscript(leaf_b) is True
+
+    def test_ternary_subscript_returns_true(self) -> None:
+        # a[b if c else d] - subscript_start node type in TEST_DESCENDANTS -> True
+        tree = lib2to3_parse("a[b if c else d]\n")
+        lsqb = _find_lsqb(tree)
+        leaf_b = _find_leaf_by_value(tree, "b")
+        line = _make_line_with_open_lsqb(lsqb)
+        assert line.is_complex_subscript(leaf_b) is True
+
+    def test_subscriptlist_with_complex_child_returns_true(self) -> None:
+        # a[b+c, d+e] - subscriptlist; child_towards returns the complex arith_expr
+        tree = lib2to3_parse("a[b+c, d+e]\n")
+        lsqb = _find_lsqb(tree)
+        leaf_b = _find_leaf_by_value(tree, "b")
+        line = _make_line_with_open_lsqb(lsqb)
+        assert line.is_complex_subscript(leaf_b) is True
+
+    def test_subscriptlist_with_simple_children_returns_false(self) -> None:
+        # a[1, 2] - subscriptlist; child_towards returns a simple number leaf -> False
+        tree = lib2to3_parse("a[1, 2]\n")
+        lsqb = _find_lsqb(tree)
+        # Use the leaf '1' which is inside the subscriptlist
+        leaf_1 = _find_leaf_by_value(tree, "1")
+        line = _make_line_with_open_lsqb(lsqb)
+        assert line.is_complex_subscript(leaf_1) is False
+
+    def test_listmaker_subscript_returns_false(self) -> None:
+        # subscript_start.type == syms.listmaker -> False (branch line 438-439)
+        lsqb = make_leaf(token.LSQB, "[")
+        listmaker_node = MagicMock(spec=Node)
+        listmaker_node.type = syms.listmaker
+        # Attach the mock node as next_sibling via a parent node
+        lsqb.parent = MagicMock()
+        lsqb.parent.children = [lsqb, listmaker_node]
+        # Manually set next_sibling on the Leaf
+        lsqb._next_sibling = listmaker_node  # type: ignore[attr-defined]
+
+        line = Line(mode=make_mode())
+        line.bracket_tracker.depth = 1
+        line.bracket_tracker.bracket_match[(0, token.RSQB)] = lsqb
+
+        with patch.object(
+            type(lsqb), "next_sibling", new_callable=lambda: property(lambda self: listmaker_node)
+        ):
+            result = line.is_complex_subscript(make_leaf(token.NAME, "x"))
+        assert result is False
