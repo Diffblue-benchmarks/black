@@ -18,12 +18,14 @@ from black.comments import (
     contains_fmt_directive,
     contains_pragma_comment,
     generate_comments,
+    generate_ignored_nodes,
     is_fmt_on,
     list_comments,
     make_comment,
     normalize_fmt_off,
     normalize_trailing_prefix,
 )
+from black import lib2to3_parse
 from black.mode import Mode
 from black.nodes import CLOSING_BRACKETS, STANDALONE_COMMENT, syms
 
@@ -886,3 +888,97 @@ def test_generate_ignored_nodes_suite_branch_async(mode: Mode) -> None:
     assert len(result) == 1
     assert isinstance(result[0], Leaf)
     assert result[0].type == token.ASYNC
+
+
+# ---------------------------------------------------------------------------
+# generate_ignored_nodes
+# ---------------------------------------------------------------------------
+
+
+def test_generate_ignored_nodes_indent_triggers_early_return(mode: Mode) -> None:
+    # Lines 519, 528: INDENT child whose next sibling contains fmt:on causes early return.
+    # Container = suite; fmt:on is the first token in the only statement (right after INDENT).
+    src = "if True:  # fmt: off\n    # fmt: on\n    x = 1\n"
+    tree = lib2to3_parse(src)
+    # The NEWLINE after "if True:" has "  # fmt: off" as prefix.
+    target = next(
+        leaf
+        for leaf in tree.pre_order()
+        if isinstance(leaf, Leaf) and "# fmt: off" in leaf.prefix
+    )
+    comments = list_comments(target.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comments if "# fmt: off" in c.value)
+    result = list(generate_ignored_nodes(target, proto, mode))
+    # Only NEWLINE is yielded before the early return at the INDENT check.
+    assert len(result) == 1
+    assert isinstance(result[0], Leaf)
+    assert result[0].type == token.NEWLINE
+
+
+def test_generate_ignored_nodes_node_child_contains_fmt_on_returns(mode: Mode) -> None:
+    # Lines 529, 530, 531: iterates past children that don't contain fmt:on, then returns
+    # when a Node child recursively contains fmt:on.
+    src = "if True:  # fmt: off\n    x = 1\n    # fmt: on\n    y = 2\n"
+    tree = lib2to3_parse(src)
+    target = next(
+        leaf
+        for leaf in tree.pre_order()
+        if isinstance(leaf, Leaf) and "# fmt: off" in leaf.prefix
+    )
+    comments = list_comments(target.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comments if "# fmt: off" in c.value)
+    result = list(generate_ignored_nodes(target, proto, mode))
+    # NEWLINE, INDENT, and simple_stmt(x=1) are yielded; simple_stmt(y=2) triggers return.
+    result_types = [r.type for r in result]
+    assert token.NEWLINE in result_types
+    assert token.INDENT in result_types
+    # simple_stmt (type 330) for "x = 1" is yielded
+    from blib2to3.pytree import Node as BNode
+    assert any(isinstance(r, BNode) for r in result)
+    # simple_stmt for "y = 2" must NOT be in result (return was triggered before yielding it)
+    result_values = [
+        v
+        for r in result
+        if isinstance(r, BNode)
+        for v in [str(r)]
+    ]
+    assert not any("y" in v for v in result_values)
+
+
+def test_generate_ignored_nodes_closing_bracket_fmt_on_yielded(mode: Mode) -> None:
+    # Lines 511 (True), 512, 517, 518: a CLOSING_BRACKET Leaf child has fmt:on in prefix;
+    # it should be yielded and then the function returns.
+    # Build a synthetic suite where RPAR is a direct child with "# fmt: on" in prefix.
+    rpar_leaf = Leaf(token.RPAR, ")", prefix="\n    # fmt: on\n")
+    name_x = Leaf(token.NAME, "x", prefix="    ")
+    newline_inner = Leaf(token.NEWLINE, "\n")
+    indent_leaf = Leaf(token.INDENT, "")
+    simple = Node(syms.simple_stmt, [name_x, newline_inner])
+    newline_outer = Leaf(token.NEWLINE, "\n", prefix="  # fmt: off")
+    dedent_leaf = Leaf(token.DEDENT, "")
+    Node(syms.suite, [newline_outer, indent_leaf, simple, rpar_leaf, dedent_leaf])
+
+    comments = list_comments(newline_outer.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comments if "# fmt: off" in c.value)
+    result = list(generate_ignored_nodes(newline_outer, proto, mode))
+
+    # The RPAR with fmt:on must be yielded (closing-bracket courtesy), then function returns.
+    assert any(isinstance(r, Leaf) and r.type == token.RPAR for r in result)
+
+
+def test_generate_ignored_nodes_dedent_no_next_sibling_returns(mode: Mode) -> None:
+    # Line 536: when the while loop reaches a DEDENT that has no next_sibling, it returns
+    # without yielding that DEDENT.
+    src = "if True:\n    # fmt: off\n    x = 1\n"
+    tree = lib2to3_parse(src)
+    target = next(
+        leaf
+        for leaf in tree.pre_order()
+        if isinstance(leaf, Leaf) and "# fmt: off" in leaf.prefix
+    )
+    comments = list_comments(target.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comments if "# fmt: off" in c.value)
+    result = list(generate_ignored_nodes(target, proto, mode))
+    # simple_stmt(x=1) is yielded; DEDENT triggers early return (not yielded).
+    assert len(result) == 1
+    assert token.DEDENT not in [r.type for r in result if isinstance(r, Leaf)]
