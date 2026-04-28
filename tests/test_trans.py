@@ -2645,3 +2645,137 @@ class TestBaseStringSplitterDoMatch:
         string_indices = result.ok()
         assert string_indices is not None
         assert len(string_indices) == 1
+
+
+class TestStringParenStripperDoMatch:
+    """Tests for StringParenStripper.do_match covering uncovered lines."""
+
+    @pytest.fixture
+    def stripper(self) -> "object":
+        from black.trans import StringParenStripper
+
+        return StringParenStripper(line_length=88, normalize_strings=False)
+
+    def test_no_string_in_line_returns_terr(self, stripper: "object") -> None:
+        # Line with no strings at all → TErr (exercises the full loop and early return)
+        line = make_line("x = 1\n")
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_pointless_string_returns_terr(self, stripper: "object") -> None:
+        # Standalone string expression is "pointless" (grandparent is simple_stmt); skip
+        line = make_line('"hello"\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_string_not_preceded_by_lpar_returns_terr(self, stripper: "object") -> None:
+        # String in assignment with no surrounding parens → no LPAR before string → TErr
+        line = make_line('x = "hello"\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_lpar_preceded_by_name_returns_terr(self, stripper: "object") -> None:
+        # func("hello") — LPAR is preceded by function name (NAME token) → skip
+        line = make_line('func("hello")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_lpar_preceded_by_colon_returns_terr(self, stripper: "object") -> None:
+        # Dict value string in parens — LPAR preceded by COLON → skip
+        line = make_line('x = {"key": ("value")}\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_lpar_preceded_by_closing_bracket_returns_terr(self, stripper: "object") -> None:
+        # result[0]("hello") — LPAR preceded by RSQB (closing bracket) → skip
+        line = make_line('result[0]("hello")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_string_in_parens_returns_ok(self, stripper: "object") -> None:
+        # x = "a" + ("hello") — string in non-empty parens after operator → Ok
+        line = make_line('x = "a" + ("hello")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
+        assert result.ok() is not None
+
+    def test_string_in_parens_index_points_to_string_leaf(self, stripper: "object") -> None:
+        # The returned index must point to the STRING leaf, not LPAR or RPAR
+        line = make_line('x = "a" + ("hello")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) == 1
+        assert line.leaves[indices[0]].type == token.STRING  # type: ignore[attr-defined]
+
+    def test_rpar_followed_by_dot_returns_terr(self, stripper: "object") -> None:
+        # x = "a" + ("hello").upper() — RPAR followed by DOT (high precedence) → skip
+        line = make_line('x = "a" + ("hello").upper()\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_rpar_followed_by_lsqb_returns_terr(self, stripper: "object") -> None:
+        # x = "a" + ("hello")[0] — RPAR followed by LSQB → skip
+        line = make_line('x = "a" + ("hello")[0]\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_rpar_not_followed_by_rpar_returns_terr(self, stripper: "object") -> None:
+        # ("hello" + "world") — string not immediately followed by RPAR → TErr
+        line = make_line('x = "a" + ("hello" + "world")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_percent_with_star_before_lpar_returns_terr(self, stripper: "object") -> None:
+        # x * ("hello" % world) — LPAR preceded by STAR (high-prec) with PERCENT in string range
+        line = make_line('result = x * ("hello" % world)\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_percent_with_plus_before_lpar_returns_ok(self, stripper: "object") -> None:
+        # x + ("hello" % world) — LPAR preceded by PLUS (not high-prec); should match
+        line = make_line('result = x + ("hello" % world)\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
+        assert result.ok() is not None
+
+    def test_multiple_paren_strings_returns_both_indices(self, stripper: "object") -> None:
+        # Both ("foo") and ("bar") should be matched and their indices returned
+        line = make_line('x = "a" + ("foo") + ("bar")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) == 2
+        for idx in indices:
+            assert line.leaves[idx].type == token.STRING  # type: ignore[attr-defined]
+
+    def test_paren_string_with_operator_using_plus_before_returns_ok(
+        self, stripper: "object"
+    ) -> None:
+        # x = "a" + ("hello") — standard case from other tests; confirms match
+        line = make_line('x = "a" + ("hello")\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) == 1
+
+    def test_rpar_followed_by_lpar_returns_terr(self, stripper: "object") -> None:
+        # x = "a" + ("hello")() — RPAR followed by LPAR (calling the string) → skip
+        line = make_line('x = "a" + ("hello")()\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_rpar_followed_by_doublestar_returns_terr(self, stripper: "object") -> None:
+        # x = "a" + ("hello") ** 2 — RPAR followed by DOUBLESTAR → skip
+        line = make_line('x = "a" + ("hello") ** 2\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Err)
+
+    def test_string_at_start_of_paren_no_preceding_op_returns_ok(
+        self, stripper: "object"
+    ) -> None:
+        # x = ["a", ("hello")] — LPAR at idx-1 is valid, COMMA at idx-2 is not a
+        # COLON/NAME/CLOSING_BRACKET so the check at line 936 is False → Ok
+        line = make_line('x = ["a", ("hello")]\n')
+        result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(result, Ok)
