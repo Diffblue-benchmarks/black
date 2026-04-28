@@ -3,10 +3,10 @@ Tests for black/linegen.py - exercises LineGenerator and related functions
 via the black.format_str API.
 """
 import pytest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise, _prefer_split_rhs_oop_over_rhs
 from black.lines import Line
 from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
@@ -1406,3 +1406,207 @@ class TestEnsureTrailingComma:
         original = self._make_original(is_def=True)
         result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket())
         assert result is True
+
+
+# ── _prefer_split_rhs_oop_over_rhs ─────────────────────────────────────────
+
+class TestPreferSplitRhsOopOverRhs:
+    """Unit tests for _prefer_split_rhs_oop_over_rhs via mocked RHSResult/Line objects."""
+
+    def _make_leaf(self, leaf_type: int) -> Mock:
+        leaf = Mock()
+        leaf.type = leaf_type
+        return leaf
+
+    def _make_line(
+        self,
+        leaves=None,
+        magic_trailing_comma=None,
+        type_ignore: bool = False,
+    ) -> Mock:
+        line = Mock()
+        line.leaves = leaves if leaves is not None else []
+        line.magic_trailing_comma = magic_trailing_comma
+        line.contains_unsplittable_type_ignore.return_value = type_ignore
+        line.contains_standalone_comments.return_value = False
+        return line
+
+    def _make_rhs(self, head=None, body=None, tail=None) -> Mock:
+        rhs = Mock()
+        rhs.head = head if head is not None else self._make_line()
+        rhs.body = body if body is not None else self._make_line()
+        rhs.tail = tail if tail is not None else self._make_line()
+        # Make the dict-branch condition false by default
+        # (rhs.opening_bracket.parent.parent.type != syms.dictsetmaker)
+        rhs.opening_bracket.parent.parent.type = 9999
+        return rhs
+
+    def _passthrough_rhs_head_leaves(self):
+        """Leaves that pass all guards before line 1176:
+        - len >= 2
+        - leaves[-2].type == token.EQUAL
+        - any(leaf.type in BRACKETS for leaf in leaves[:-1])  (LPAR is in BRACKETS)
+        - Only 1 EQUAL (so rhs_head_equal_count <= 1, avoiding early return at 1181)
+        """
+        leaf_bracket = self._make_leaf(token.LPAR)   # in BRACKETS
+        leaf_eq = self._make_leaf(token.EQUAL)
+        leaf_name = self._make_leaf(token.NAME)
+        # leaves[-2] = leaf_eq; leaves[:-1] = [leaf_bracket, leaf_eq]
+        return [leaf_bracket, leaf_eq, leaf_name]
+
+    # ── line 1142: return True when unsplittable type ignore ─────────────────
+
+    def test_returns_true_when_rhs_oop_head_has_type_ignore(self):
+        # Line 1142: rhs_oop.head.contains_unsplittable_type_ignore() is True
+        rhs_oop = self._make_rhs(head=self._make_line(type_ignore=True))
+        rhs = self._make_rhs()
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    def test_returns_true_when_rhs_oop_body_has_type_ignore(self):
+        # Line 1142: rhs_oop.body.contains_unsplittable_type_ignore() is True
+        rhs_oop = self._make_rhs(body=self._make_line(type_ignore=True))
+        rhs = self._make_rhs()
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    def test_returns_true_when_rhs_oop_tail_has_type_ignore(self):
+        # Line 1142: rhs_oop.tail.contains_unsplittable_type_ignore() is True
+        rhs_oop = self._make_rhs(tail=self._make_line(type_ignore=True))
+        rhs = self._make_rhs()
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    # ── line 1153: dict values branch ────────────────────────────────────────
+
+    def test_dict_values_returns_true_when_colon_in_oop_tail(self):
+        # Line 1153: dict branch taken; rhs_oop.tail.leaves has a COLON leaf
+        colon_leaf = self._make_leaf(token.COLON)
+        rhs_oop = self._make_rhs(tail=self._make_line(leaves=[colon_leaf]))
+        rhs = self._make_rhs()
+        # Set up the dict branch condition: parent.parent.type == syms.dictsetmaker
+        rhs.opening_bracket.parent.parent.type = syms.dictsetmaker
+        rhs.body.bracket_tracker.delimiters = {1: 1}  # truthy
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    def test_dict_values_returns_false_when_no_colon_in_oop_tail(self):
+        # Line 1153: dict branch taken; no COLON in rhs_oop.tail.leaves → False
+        name_leaf = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs(tail=self._make_line(leaves=[name_leaf]))
+        rhs = self._make_rhs()
+        rhs.opening_bracket.parent.parent.type = syms.dictsetmaker
+        rhs.body.bracket_tracker.delimiters = {1: 1}
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is False
+
+    # ── line 1157: return True when split is not right after `=` ─────────────
+
+    def test_returns_true_when_rhs_head_too_few_leaves(self):
+        # Line 1157: len(rhs.head.leaves) < 2 → not after `=` → return True
+        rhs_oop = self._make_rhs()
+        rhs = self._make_rhs(head=self._make_line(leaves=[self._make_leaf(token.NAME)]))
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    def test_returns_true_when_second_to_last_leaf_not_equal(self):
+        # Line 1157: leaves[-2].type != token.EQUAL → not after `=` → return True
+        leaf1 = self._make_leaf(token.NAME)
+        leaf2 = self._make_leaf(token.NAME)  # not EQUAL
+        leaf3 = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs()
+        rhs = self._make_rhs(head=self._make_line(leaves=[leaf1, leaf2, leaf3]))
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    # ── lines 1165-1168: return True when rhs.head too long ──────────────────
+
+    @patch("black.linegen.is_line_short_enough", return_value=False)
+    def test_returns_true_when_head_not_short_enough(self, mock_short):
+        # Lines 1165-1168: is_line_short_enough returns False → return True
+        rhs_oop = self._make_rhs()
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs = self._make_rhs(head=self._make_line(leaves=leaves))
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    # ── lines 1171-1172: return True when magic trailing comma ───────────────
+
+    @patch("black.linegen.is_line_short_enough", return_value=True)
+    def test_returns_true_when_magic_trailing_comma_present(self, mock_short):
+        # Lines 1171-1172: rhs.head.magic_trailing_comma is not None → return True
+        magic_leaf = self._make_leaf(token.COMMA)
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs_oop = self._make_rhs()
+        rhs = self._make_rhs(
+            head=self._make_line(leaves=leaves, magic_trailing_comma=magic_leaf)
+        )
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is True
+
+    # ── lines 1176-1181: return False when rhs has more `=` than rhs_oop ─────
+
+    @patch("black.linegen.is_line_short_enough", return_value=True)
+    def test_returns_false_when_rhs_head_has_more_equals_than_oop(self, mock_short):
+        # Lines 1180-1181: rhs_head_equal_count > 1 and > rhs_oop count → False
+        # rhs.head.leaves with 2 EQUALs; leaves[-2] == EQUAL; BRACKET in [:-1]
+        leaf_lpar = self._make_leaf(token.LPAR)
+        leaf_eq1 = self._make_leaf(token.EQUAL)
+        leaf_eq2 = self._make_leaf(token.EQUAL)
+        leaf_name = self._make_leaf(token.NAME)
+        # [LPAR, EQ, EQ, NAME]: leaves[-2]=EQ ✓, leaves[:-1] has LPAR ✓, 2 EQUALs
+        rhs_head_leaves = [leaf_lpar, leaf_eq1, leaf_eq2, leaf_name]
+        # rhs_oop.head.leaves with 0 EQUALs → rhs_head_equal_count (2) > rhs_oop (0)
+        oop_leaf_name = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs(head=self._make_line(leaves=[oop_leaf_name]))
+        rhs = self._make_rhs(head=self._make_line(leaves=rhs_head_leaves))
+        assert _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode()) is False
+
+    # ── lines 1183-1190: closing bracket loop and return ─────────────────────
+
+    @patch("black.linegen.is_line_short_enough", return_value=True)
+    def test_returns_true_when_closing_bracket_after_assign_in_oop_head(self, mock_short):
+        # Lines 1183-1190: closing bracket found before EQUAL in reversed rhs_oop.head.leaves
+        # rhs_oop.head.leaves = [NAME, EQ, RPAR] → reversed: [RPAR, EQ, NAME]
+        # RPAR (8) in CLOSING_BRACKETS → has_closing_bracket_after_assign = True
+        oop_leaf_name = self._make_leaf(token.NAME)
+        oop_leaf_eq = self._make_leaf(token.EQUAL)
+        oop_leaf_rpar = self._make_leaf(token.RPAR)
+        rhs_oop = self._make_rhs(
+            head=self._make_line(leaves=[oop_leaf_name, oop_leaf_eq, oop_leaf_rpar])
+        )
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs = self._make_rhs(head=self._make_line(leaves=leaves))
+        result = _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode())
+        assert result is True
+
+    @patch("black.linegen.is_line_short_enough", side_effect=[True, True])
+    def test_returns_true_when_oop_head_has_equal_and_is_short_enough(self, mock_short):
+        # Lines 1190-1201: no closing bracket; EQUAL in rhs_oop.head; short enough → True
+        # rhs_oop.head.leaves = [NAME, EQ, NAME2] → reversed: [NAME2, EQ, ...]
+        # NAME2.type is NAME → not CLOSING_BRACKET; EQ → break (no closing bracket set)
+        oop_leaf_name = self._make_leaf(token.NAME)
+        oop_leaf_eq = self._make_leaf(token.EQUAL)
+        oop_leaf_name2 = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs(
+            head=self._make_line(leaves=[oop_leaf_name, oop_leaf_eq, oop_leaf_name2])
+        )
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs = self._make_rhs(head=self._make_line(leaves=leaves))
+        result = _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode())
+        assert result is True
+
+    @patch("black.linegen.is_line_short_enough", side_effect=[True, False])
+    def test_returns_false_when_oop_head_has_equal_but_not_short_enough(self, mock_short):
+        # Lines 1190-1201: no closing bracket; EQUAL in rhs_oop.head; not short → False
+        oop_leaf_name = self._make_leaf(token.NAME)
+        oop_leaf_eq = self._make_leaf(token.EQUAL)
+        oop_leaf_name2 = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs(
+            head=self._make_line(leaves=[oop_leaf_name, oop_leaf_eq, oop_leaf_name2])
+        )
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs = self._make_rhs(head=self._make_line(leaves=leaves))
+        result = _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode())
+        assert result is False
+
+    @patch("black.linegen.is_line_short_enough", return_value=True)
+    def test_returns_false_when_oop_head_has_no_equal_and_no_closing_bracket(self, mock_short):
+        # Lines 1183-1201: no closing bracket, no EQUAL in rhs_oop.head → False
+        oop_leaf_name = self._make_leaf(token.NAME)
+        rhs_oop = self._make_rhs(head=self._make_line(leaves=[oop_leaf_name]))
+        leaves = self._passthrough_rhs_head_leaves()
+        rhs = self._make_rhs(head=self._make_line(leaves=leaves))
+        result = _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode())
+        assert result is False
