@@ -404,6 +404,56 @@ class TestBestEffortRelativePath:
         result = best_effort_relative_path(child, tmp_path.resolve())
         assert result == Path("file.py")
 
+    def test_relative_path_via_symlink_parent(self, tmp_path):
+        # Covers lines 283-287: path.absolute() fails relative_to(root), but a
+        # parent of path resolves to root via symlink.
+        actual_dir = tmp_path / "actual"
+        actual_dir.mkdir()
+        (actual_dir / "file.py").touch()
+        symlink_dir = tmp_path / "symlink"
+        symlink_dir.symlink_to(actual_dir)
+
+        # path is under symlink; root is the real directory
+        path_via_symlink = symlink_dir / "file.py"
+        result = best_effort_relative_path(path_via_symlink, actual_dir)
+        assert result == Path("file.py")
+
+    def test_relative_path_via_symlink_subdir(self, tmp_path):
+        # Covers lines 283-287: symlink parent with a subdirectory inside.
+        actual_dir = tmp_path / "actual"
+        (actual_dir / "sub").mkdir(parents=True)
+        (actual_dir / "sub" / "mod.py").touch()
+        symlink_dir = tmp_path / "symlink"
+        symlink_dir.symlink_to(actual_dir)
+
+        path_via_symlink = symlink_dir / "sub" / "mod.py"
+        result = best_effort_relative_path(path_via_symlink, actual_dir)
+        assert result == Path("sub/mod.py")
+
+    def test_relative_path_adversarial_fallback(self, tmp_path):
+        # Covers line 289: no parent of path resolves to root, so we fall back
+        # to _cached_resolve(path).relative_to(root).
+        root = tmp_path / "root"
+        root.mkdir()
+        outside_dir = tmp_path / "outside"
+        (outside_dir / "sub").mkdir(parents=True)
+        path = outside_dir / "sub" / "file.py"
+        path.touch()
+
+        resolved_inside_root = root / "file.py"
+
+        with patch("black.files._cached_resolve") as mock_resolve:
+            def side_effect(p: Path) -> Path:
+                if p == path:
+                    # path resolves inside root
+                    return resolved_inside_root
+                # all parents of path resolve to themselves (not root)
+                return p
+            mock_resolve.side_effect = side_effect
+
+            result = best_effort_relative_path(path, root)
+            assert result == Path("file.py")
+
 
 class TestPathIsIgnored:
     def test_path_ignored_by_gitignore(self, tmp_path):
