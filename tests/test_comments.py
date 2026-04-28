@@ -17,6 +17,7 @@ from black.comments import (
     children_contains_fmt_on,
     contains_fmt_directive,
     contains_pragma_comment,
+    convert_one_fmt_off_pair,
     generate_comments,
     generate_ignored_nodes,
     is_fmt_on,
@@ -542,6 +543,37 @@ def test_get_compound_statement_header_no_semicolons(mode: Mode) -> None:
     stmt = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
     result = _get_compound_statement_header(stmt, stmt)
     assert result == []
+
+
+# ---------------------------------------------------------------------------
+# convert_one_fmt_off_pair
+# ---------------------------------------------------------------------------
+
+
+def test_convert_one_fmt_off_pair_comment_only_block_returns_true(
+    mode: Mode,
+) -> None:
+    # A fmt:off/on block containing only comments (no code nodes) causes
+    # generate_ignored_nodes to return empty. _handle_comment_only_fmt_block
+    # finds both directives and returns True.
+    # Covers lines 367 and 370 (comment-only path, return True).
+    src = "# fmt: off\n# some content\n# fmt: on\nx = 1\n"
+    tree = lib2to3_parse(src)
+    result = convert_one_fmt_off_pair(tree, mode, [])
+    assert result is True
+
+
+def test_convert_one_fmt_off_pair_fmt_skip_not_first_comment_no_ignored_nodes(
+    mode: Mode,
+) -> None:
+    # A fmt:skip comment preceded by a regular comment in the leaf prefix causes
+    # _generate_ignored_nodes_from_fmt_skip to return empty (first prefix comment
+    # does not match the fmt:skip comment).
+    # Covers line 375 (not ignored_nodes and not is_fmt_off -> continue).
+    src = "x = 1\n# regular comment\n# fmt: skip\ny = 2\n"
+    tree = lib2to3_parse(src)
+    result = convert_one_fmt_off_pair(tree, mode, [])
+    assert result is False
 
 
 def test_get_compound_statement_header_parent_is_none() -> None:
