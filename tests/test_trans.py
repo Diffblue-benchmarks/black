@@ -1592,3 +1592,59 @@ class TestStringSplitterMaxLastStringColumn:
         if isinstance(match_result, Ok):
             results = list(splitter.do_transform(string_line, [string_idx]))
             assert isinstance(results, list)
+
+
+class TestStringSplitterMaybeAppendStringOperators:
+    """Tests for StringSplitter.do_transform covering maybe_append_string_operators.
+
+    The nested closure at lines 1548, 1556-1559 is only reachable via do_transform.
+    Line 1548 (the def) is covered whenever do_transform executes.
+    Lines 1556-1559 (the body) are covered only when the while-split loop runs
+    AND when string_op_leaves is non-empty (lines 1557-1559).
+    """
+
+    def test_do_transform_closure_definition_reached(self) -> None:
+        # Calling do_transform on any valid string covers line 1548 (the def line).
+        splitter = StringSplitter(line_length=88, normalize_strings=False)
+        src = '"hello world short string"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        assert isinstance(results, list)
+
+    def test_do_transform_long_string_calls_closure_no_operator(self) -> None:
+        # A string longer than line_length forces the while-split loop to execute,
+        # calling maybe_append_string_operators (covers line 1556, 1557 with empty list).
+        splitter = StringSplitter(line_length=30, normalize_strings=False)
+        src = '"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 1
+
+    def test_do_transform_operator_prefix_runs_closure_body(self) -> None:
+        # A line starting with + followed by a long string causes
+        # _get_string_operator_leaves to return a non-empty list, so
+        # maybe_prefix_leaves is non-empty and lines 1557-1559 execute.
+        splitter = StringSplitter(line_length=30, normalize_strings=False)
+        long_str = "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10"
+        src = f'+ "{long_str}"\n'
+        line = make_line(src)
+        # PLUS leaf is at index 0; STRING is at index 1
+        assert line.leaves[0].type == token.PLUS
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        ok_results = [r for r in results if isinstance(r, Ok)]
+        assert len(ok_results) >= 1
+        # The first split line should contain the + operator leaf (appended by closure)
+        first_line = ok_results[0].ok()
+        assert first_line is not None
+        plus_leaves = [lf for lf in first_line.leaves if lf.type == token.PLUS]
+        assert len(plus_leaves) == 1
