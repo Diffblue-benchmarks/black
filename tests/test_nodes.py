@@ -11,6 +11,7 @@ from black.nodes import (
     VARARGS_PARENTS,
     UNPACKING_PARENTS,
     Visitor,
+    whitespace,
     child_towards,
     container_of,
     fstring_tstring_to_string,
@@ -1259,3 +1260,311 @@ class TestIsParentFunctionOrClass:
         stmt = Node(syms.simple_stmt, [Leaf(token.NAME, "x")])
         Node(syms.for_stmt, [stmt])
         assert is_parent_function_or_class(stmt) is False
+
+
+# ---------------------------------------------------------------------------
+# whitespace
+# ---------------------------------------------------------------------------
+
+class TestWhitespace:
+    """Tests for the whitespace() function."""
+
+    def test_always_no_space_rpar(self):
+        # RPAR is in CLOSING_BRACKETS ⊂ ALWAYS_NO_SPACE → returns ""
+        leaf = Leaf(token.RPAR, ")")
+        result = whitespace(leaf, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_always_no_space_comma(self):
+        # COMMA is in ALWAYS_NO_SPACE → returns ""
+        leaf = Leaf(token.COMMA, ",")
+        result = whitespace(leaf, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_always_no_space_rsqb(self):
+        # RSQB is in CLOSING_BRACKETS ⊂ ALWAYS_NO_SPACE → returns ""
+        leaf = Leaf(token.RSQB, "]")
+        result = whitespace(leaf, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_comment_returns_doublespace(self):
+        # COMMENT always gets DOUBLESPACE prefix
+        name = Leaf(token.NAME, "x")
+        comment = Leaf(token.COMMENT, "# hi")
+        Node(syms.simple_stmt, [name, comment])
+        result = whitespace(comment, complex_subscript=False, mode=Mode())
+        assert result == "  "
+
+    def test_colon_outside_subscript_returns_empty(self):
+        # COLON in expr_stmt (not subscript/subscriptlist/sliceop) → NO
+        name = Leaf(token.NAME, "x")
+        colon = Leaf(token.COLON, ":")
+        Node(syms.expr_stmt, [name, colon])
+        result = whitespace(colon, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_prev_is_opening_bracket_returns_empty(self):
+        # prev sibling is LPAR → NO
+        lpar = Leaf(token.LPAR, "(")
+        name = Leaf(token.NAME, "x")
+        rpar = Leaf(token.RPAR, ")")
+        Node(syms.atom, [lpar, name, rpar])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_prev_is_bang_returns_empty(self):
+        # prev sibling is BANG → NO
+        bang = Leaf(token.BANG, "!")
+        name = Leaf(token.NAME, "x")
+        Node(syms.expr_stmt, [bang, name])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_parameters_no_prev_returns_empty(self):
+        # p.type == parameters, no prev (first child) → NO
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        name = Leaf(token.NAME, "x")
+        # Build: funcdef( "def", NAME, parameters( LPAR, NAME, RPAR ) )
+        parameters = Node(syms.parameters, [lpar, name, rpar])
+        Node(syms.funcdef, [Leaf(token.NAME, "def"), Leaf(token.NAME, "f"), parameters])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_parameters_prev_not_comma_returns_empty(self):
+        # p.type == parameters, prev is STAR (not COMMA) → NO
+        lpar = Leaf(token.LPAR, "(")
+        star = Leaf(token.STAR, "*")
+        name = Leaf(token.NAME, "x")
+        rpar = Leaf(token.RPAR, ")")
+        parameters = Node(syms.parameters, [lpar, star, name, rpar])
+        Node(syms.funcdef, [Leaf(token.NAME, "def"), Leaf(token.NAME, "f"), parameters])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_arglist_prev_comma_returns_space(self):
+        # p.type == arglist, prev is COMMA → falls through → SPACE
+        a = Leaf(token.NAME, "a")
+        comma = Leaf(token.COMMA, ",")
+        b = Leaf(token.NAME, "b")
+        Node(syms.arglist, [a, comma, b])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == " "
+
+    def test_varargslist_prev_comma_returns_empty(self):
+        # p.type == varargslist, prev exists and is not COMMA means return NO
+        # but prev IS comma: do NOT return NO, fall through → SPACE
+        star = Leaf(token.STAR, "*")
+        name = Leaf(token.NAME, "args")
+        Node(syms.varargslist, [star, name])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_varargslist_prev_is_not_comma_returns_empty(self):
+        # p.type == varargslist, prev is NAME (not COMMA) → NO
+        a = Leaf(token.NAME, "a")
+        b = Leaf(token.NAME, "b")
+        Node(syms.varargslist, [a, b])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_typedargslist_no_prev_returns_empty(self):
+        # p.type == typedargslist, no prev → NO
+        lpar = Leaf(token.LPAR, "(")
+        name = Leaf(token.NAME, "x")
+        parameters = Node(syms.parameters, [lpar, Node(syms.typedargslist, [name])])
+        Node(syms.funcdef, [Leaf(token.NAME, "def"), Leaf(token.NAME, "f"), parameters])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_typedargslist_prev_comma_returns_space(self):
+        # p.type == typedargslist, prev is COMMA → falls through → SPACE
+        a = Leaf(token.NAME, "a")
+        comma = Leaf(token.COMMA, ",")
+        b = Leaf(token.NAME, "b")
+        typedargslist = Node(syms.typedargslist, [a, comma, b])
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        Node(syms.parameters, [lpar, typedargslist, rpar])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == " "
+
+    def test_typedargslist_prev_not_comma_returns_empty(self):
+        # p.type == typedargslist, prev is NAME (not COMMA, not EQUAL) → NO
+        a = Leaf(token.NAME, "a")
+        b = Leaf(token.NAME, "b")
+        typedargslist = Node(syms.typedargslist, [a, b])
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        Node(syms.parameters, [lpar, typedargslist, rpar])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_trailer_lpar_returns_empty(self):
+        # p.type == trailer, t == LPAR → NO
+        name = Leaf(token.NAME, "func")
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        trailer = Node(syms.trailer, [lpar, rpar])
+        Node(syms.power, [name, trailer])
+        result = whitespace(lpar, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_trailer_dot_no_prev_returns_empty(self):
+        # p.type == trailer, no prev, t == DOT → NO
+        dot = Leaf(token.DOT, ".")
+        attr = Leaf(token.NAME, "attr")
+        trailer = Node(syms.trailer, [dot, attr])
+        Node(syms.power, [Leaf(token.NAME, "obj"), trailer])
+        result = whitespace(dot, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_argument_equal_returns_empty(self):
+        # p.type == argument, t == EQUAL → NO
+        name = Leaf(token.NAME, "x")
+        equal = Leaf(token.EQUAL, "=")
+        val = Leaf(token.NUMBER, "1")
+        Node(syms.argument, [name, equal, val])
+        result = whitespace(equal, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_decorator_returns_empty(self):
+        # p.type == decorator → NO
+        at = Leaf(token.AT, "@")
+        name = Leaf(token.NAME, "decorator")
+        newline = Leaf(token.NEWLINE, "\n")
+        Node(syms.decorator, [at, name, newline])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_dotted_name_with_prev_returns_empty(self):
+        # p.type == dotted_name, prev exists → NO
+        a = Leaf(token.NAME, "a")
+        dot = Leaf(token.DOT, ".")
+        b = Leaf(token.NAME, "b")
+        Node(syms.dotted_name, [a, dot, b])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_classdef_lpar_returns_empty(self):
+        # p.type == classdef, t == LPAR → NO
+        kw = Leaf(token.NAME, "class")
+        name = Leaf(token.NAME, "Foo")
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        colon = Leaf(token.COLON, ":")
+        suite = Leaf(token.NAME, "pass")
+        Node(syms.classdef, [kw, name, lpar, rpar, colon, suite])
+        result = whitespace(lpar, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_subscript_no_prev_no_subscriptlist_parent_returns_empty(self):
+        # p.type == subscript, no prev, parent.type != subscriptlist → NO
+        colon = Leaf(token.COLON, ":")
+        subscript = Node(syms.subscript, [colon])
+        lsqb = Leaf(token.LSQB, "[")
+        rsqb = Leaf(token.RSQB, "]")
+        Node(syms.trailer, [lsqb, subscript, rsqb])
+        result = whitespace(colon, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_atom_dot_with_prev_returns_empty(self):
+        # p.type == atom, prev exists, t == DOT → NO
+        x = Leaf(token.NAME, "x")
+        dot = Leaf(token.DOT, ".")
+        Node(syms.atom, [x, dot])
+        result = whitespace(dot, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_dictsetmaker_doublestar_prev_returns_empty(self):
+        # p.type == dictsetmaker, prev is DOUBLESTAR → NO
+        doublestar = Leaf(token.DOUBLESTAR, "**")
+        name = Leaf(token.NAME, "d")
+        Node(syms.dictsetmaker, [doublestar, name])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_import_from_import_keyword_returns_space(self):
+        # p.type == import_from, t == NAME, v == "import" → SPACE
+        from_kw = Leaf(token.NAME, "from")
+        mod = Leaf(token.NAME, "os")
+        import_kw = Leaf(token.NAME, "import")
+        star = Leaf(token.STAR, "*")
+        Node(syms.import_from, [from_kw, mod, import_kw, star])
+        result = whitespace(import_kw, complex_subscript=False, mode=Mode())
+        assert result == " "
+
+    def test_import_from_dot_returns_empty(self):
+        # p.type == import_from, t == DOT → NO (when prev is also DOT)
+        from_kw = Leaf(token.NAME, "from")
+        dot1 = Leaf(token.DOT, ".")
+        dot2 = Leaf(token.DOT, ".")
+        import_kw = Leaf(token.NAME, "import")
+        mod = Leaf(token.NAME, "x")
+        Node(syms.import_from, [from_kw, dot1, dot2, import_kw, mod])
+        result = whitespace(dot2, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_sliceop_returns_empty(self):
+        # p.type == sliceop → NO
+        colon = Leaf(token.COLON, ":")
+        num = Leaf(token.NUMBER, "2")
+        sliceop = Node(syms.sliceop, [colon, num])
+        # build subscript parent
+        colon2 = Leaf(token.COLON, ":")
+        subscript = Node(syms.subscript, [colon2, sliceop])
+        lsqb = Leaf(token.LSQB, "[")
+        rsqb = Leaf(token.RSQB, "]")
+        Node(syms.trailer, [lsqb, subscript, rsqb])
+        result = whitespace(num, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_except_clause_star_returns_empty(self):
+        # p.type == except_clause, t == STAR → NO
+        except_kw = Leaf(token.NAME, "except")
+        star = Leaf(token.STAR, "*")
+        exc_name = Leaf(token.NAME, "Exception")
+        Node(syms.except_clause, [except_kw, star, exc_name])
+        result = whitespace(star, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_default_returns_space(self):
+        # NAME after COMMA in expr_stmt (not a special-cased parent) → SPACE
+        a = Leaf(token.NAME, "a")
+        comma = Leaf(token.COMMA, ",")
+        b = Leaf(token.NAME, "b")
+        Node(syms.expr_stmt, [a, comma, b])
+        result = whitespace(b, complex_subscript=False, mode=Mode())
+        assert result == " "
+
+    def test_typedargslist_equal_after_typed_name_returns_space(self):
+        # p.type == typedargslist, t == EQUAL, prev type not in TYPED_NAMES → NO
+        # In practice EQUAL after NAME in typedargslist:
+        name = Leaf(token.NAME, "x")
+        equal = Leaf(token.EQUAL, "=")
+        val = Leaf(token.NUMBER, "1")
+        typedargslist = Node(syms.typedargslist, [name, equal, val])
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        Node(syms.parameters, [lpar, typedargslist, rpar])
+        result = whitespace(equal, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_factor_no_prev_prevp_opening_bracket_returns_empty(self):
+        # p.type == factor, no prev, prevp is LPAR → NO
+        minus = Leaf(token.MINUS, "-")
+        num = Leaf(token.NUMBER, "1")
+        factor = Node(syms.factor, [minus, num])
+        lpar = Leaf(token.LPAR, "(")
+        rpar = Leaf(token.RPAR, ")")
+        Node(syms.atom, [lpar, factor, rpar])
+        result = whitespace(minus, complex_subscript=False, mode=Mode())
+        assert result == ""
+
+    def test_factor_name_prev_returns_empty(self):
+        # p.type == factor, t in {NAME, NUMBER, STRING}, prev exists → NO
+        tilde = Leaf(token.TILDE, "~")
+        name = Leaf(token.NAME, "x")
+        Node(syms.factor, [tilde, name])
+        result = whitespace(name, complex_subscript=False, mode=Mode())
+        assert result == ""
