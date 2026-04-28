@@ -1345,3 +1345,40 @@ class TestGetStringOperatorLeaves:
         result = splitter._get_string_operator_leaves([percent_leaf, string_leaf])
         assert len(result) == 1
         assert result[0].type == token.PERCENT
+
+
+class TestGetBreakIdx:
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    def test_split_at_space_returns_index(self, splitter: StringSplitter) -> None:
+        # Basic split: space at index 6, both sides >= MIN_SUBSTR_SIZE (6)
+        # String: '"hello world wide"' — 18 chars, space at index 6
+        string = '"hello world wide"'
+        result = splitter._get_break_idx(string, 6)
+        assert result == 6
+
+    def test_split_skips_escaped_space(self, splitter: StringSplitter) -> None:
+        # Space at index 7 is preceded by a single backslash → is_not_escaped=False
+        # The algorithm falls back to the next unescaped space at index 13
+        # String: '"hello\ world wide"' — backslash at 6, space at 7, space at 13
+        string = '"hello\\ world wide"'
+        result = splitter._get_break_idx(string, 7)
+        # Index 7 fails (escaped); index 13 is the fallback split point
+        assert result == 13
+
+    def test_split_allows_double_backslash_before_space(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Two backslashes before the space → backslash is escaped, so split IS allowed
+        # String: '"hello\\ world wide"' (two backslashes) — space at index 8
+        string = '"hello\\\\ world wide"'
+        result = splitter._get_break_idx(string, 8)
+        assert result == 8
+
+    def test_no_valid_split_returns_none(self, splitter: StringSplitter) -> None:
+        # No spaces or SPLIT_SAFE_CHARS anywhere → no valid break index → None
+        string = '"abcdefghijklmnopqrst"'
+        result = splitter._get_break_idx(string, 10)
+        assert result is None
