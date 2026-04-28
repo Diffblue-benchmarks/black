@@ -3246,3 +3246,82 @@ class TestStringMergerDoTransform:
         assert isinstance(outer_err.__cause__, CannotTransform)
         assert outer_err.__cause__.__cause__ is not None
         assert isinstance(outer_err.__cause__.__cause__, CannotTransform)
+
+
+class TestStringMergerDoMatch:
+    """Tests for StringMerger.do_match covering uncovered lines 426-472."""
+
+    @pytest.fixture
+    def merger(self) -> StringMerger:
+        return StringMerger(line_length=88, normalize_strings=True)
+
+    def test_do_match_no_strings_returns_terr(self, merger: StringMerger) -> None:
+        # Line with only non-STRING leaves: while loop runs through else branch
+        # for each leaf, string_indices stays empty → TErr
+        # (covers lines 426, 428, 430-433, 467, 471-472).
+        line = make_line("x = 1\n")
+        result = merger.do_match(line)
+        assert isinstance(result, Err)
+        assert "no strings" in str(result.err()).lower()
+
+    def test_do_match_adjacent_strings_returns_ok(self, merger: StringMerger) -> None:
+        # Two adjacent plain strings without comments: inner while loop finds no
+        # comment, is_part_of_annotation is False → appended to string_indices,
+        # idx advanced past the group → Ok
+        # (covers lines 434-438, 441-452, 455-457, 469-470).
+        line = make_all_lines('x = "hello" " world"\n')[0]
+        result = merger.do_match(line)
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) >= 1
+
+    def test_do_match_adjacent_strings_with_comment_not_included(
+        self, merger: StringMerger
+    ) -> None:
+        # Manually construct a line with two adjacent STRING leaves where a comment
+        # is attached to the second leaf → contains_comment=True → group not appended
+        # → string_indices empty → TErr
+        # (covers lines 441-449, 471-472).
+        line = Line(mode=Mode())
+        leaf_str1 = Leaf(token.STRING, '"hello"')
+        leaf_str2 = Leaf(token.STRING, '"world"')
+        line.append(leaf_str1, preformatted=True)
+        line.append(leaf_str2, preformatted=True)
+        line.append_comment(Leaf(token.COMMENT, "# comment"))
+        result = merger.do_match(line)
+        assert isinstance(result, Err)
+
+    def test_do_match_backslash_continuation_returns_ok(
+        self, merger: StringMerger
+    ) -> None:
+        # String with backslash+newline line continuation: elif branch appends to
+        # string_indices, idx advanced → Ok
+        # (covers lines 459-464, 469-470).
+        src = 'x = "hello\\\nworld"\n'
+        line = make_line(src)
+        result = merger.do_match(line)
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) >= 1
+
+    def test_do_match_single_string_no_continuation_returns_terr(
+        self, merger: StringMerger
+    ) -> None:
+        # Single string token, no adjacent string and no \\n → else branch,
+        # string_indices stays empty → TErr
+        # (covers lines 426, 428, 430-434, 467, 471-472).
+        line = make_line('x = "hello"\n')
+        result = merger.do_match(line)
+        assert isinstance(result, Err)
+
+    def test_do_match_multiple_adjacent_groups_returns_multiple_indices(
+        self, merger: StringMerger
+    ) -> None:
+        # Two separate groups of adjacent strings on one line: both appended to
+        # string_indices → Ok with two indices
+        # (covers 430-457 across multiple loop iterations).
+        line = make_all_lines('x = ("ab" "cd", "ef" "gh")\n')[0]
+        result = merger.do_match(line)
+        assert isinstance(result, Ok)
+        indices = result.ok()
+        assert len(indices) == 2
