@@ -5,7 +5,10 @@ via the black.format_str API.
 import pytest
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer
+from black.linegen import run_transformer, _is_atom_multiline
+from black.nodes import syms
+from blib2to3.pytree import Leaf, Node
+from blib2to3.pgen2 import token
 
 
 def fmt(src: str, **kwargs) -> str:
@@ -915,6 +918,36 @@ class TestIsAtomMultiline:
         src = "x = [1, 2]\n"
         result = fmt(src)
         assert "x = [1, 2]" in result
+
+    def test_leaf_node_returns_false(self):
+        # A Leaf (not a Node) should return False immediately
+        leaf = Leaf(token.NAME, "x")
+        assert _is_atom_multiline(leaf) is False
+
+    def test_node_with_fewer_than_3_children_returns_false(self):
+        # A Node with only 2 children should return False
+        child1 = Leaf(token.LPAR, "(")
+        child2 = Leaf(token.RPAR, ")")
+        node = Node(syms.atom, [child1, child2])
+        assert _is_atom_multiline(node) is False
+
+    def test_node_with_newline_in_middle_child_prefix_returns_true(self):
+        # Node with 3+ children where a leaf in the middle child has \n in prefix
+        lpar = Leaf(token.LPAR, "(")
+        inner = Leaf(token.NAME, "x")
+        inner.prefix = "\n    "  # newline in prefix
+        rpar = Leaf(token.RPAR, ")")
+        node = Node(syms.atom, [lpar, inner, rpar])
+        assert _is_atom_multiline(node) is True
+
+    def test_node_with_no_newline_in_middle_child_returns_false(self):
+        # Node with 3+ children but no newlines in middle child's subtree
+        lpar = Leaf(token.LPAR, "(")
+        inner = Leaf(token.NAME, "x")
+        inner.prefix = " "  # no newline
+        rpar = Leaf(token.RPAR, ")")
+        node = Node(syms.atom, [lpar, inner, rpar])
+        assert _is_atom_multiline(node) is False
 
 
 # ── dont_increase_indentation ─────────────────────────────────────────────
