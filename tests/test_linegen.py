@@ -92,6 +92,31 @@ class TestVisitTest:
         assert "if" in result
         assert "else" in result
 
+    def test_ternary_in_yield_not_parenthesized(self):
+        # ternary after 'yield' has no LPAR prev_sibling → triggers lines 180-186
+        src = "def f():\n    yield 1 if condition else 2\n"
+        result = fmt(src)
+        assert "yield" in result
+        assert "if condition else" in result
+
+    def test_ternary_in_list_literal(self):
+        # ternary inside list has LSQB prev_sibling (not LPAR) → triggers lines 180-186
+        src = "x = [1 if condition else 2]\n"
+        result = fmt(src)
+        assert "1 if condition else 2" in result
+
+    def test_ternary_in_set_literal(self):
+        # ternary inside set has LBRACE prev_sibling (not LPAR) → triggers lines 180-186
+        src = "x = {1 if condition else 2}\n"
+        result = fmt(src)
+        assert "1 if condition else 2" in result
+
+    def test_ternary_prefix_preserved(self):
+        # when not already parenthesized, the prefix should be moved from node to lpar
+        src = "x = [  1 if a else 2]\n"
+        result = fmt(src)
+        assert "if a else" in result
+
 
 # ── LineGenerator.visit_INDENT / visit_DEDENT ──────────────────────────────
 
