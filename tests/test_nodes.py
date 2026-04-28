@@ -13,6 +13,7 @@ from black.nodes import (
     Visitor,
     child_towards,
     container_of,
+    fstring_tstring_to_string,
     ensure_visible,
     first_leaf,
     first_leaf_of,
@@ -715,6 +716,49 @@ class TestFstring:
     def test_is_multiline_string_non_leaf_non_fstring(self):
         node = Node(syms.expr_stmt, [])
         assert is_multiline_string(node) is False
+
+    def test_fstring_tstring_to_string_basic(self):
+        # Create a simple fstring Node: f"hello" with no prefix
+        start = Leaf(token.FSTRING_START, 'f"')
+        middle = Leaf(token.FSTRING_MIDDLE, "hello")
+        end = Leaf(token.FSTRING_END, '"')
+        node = Node(syms.fstring, [start, middle, end])
+
+        result = fstring_tstring_to_string(node)
+
+        assert isinstance(result, Leaf)
+        assert result.type == token.STRING
+        assert result.value == 'f"hello"'
+        assert result.prefix == ""
+        assert result.lineno == 0
+
+    def test_fstring_tstring_to_string_with_prefix(self):
+        # Create a fstring Node with a whitespace prefix
+        start = Leaf(token.FSTRING_START, 'f"', prefix="    ")
+        middle = Leaf(token.FSTRING_MIDDLE, "world")
+        end = Leaf(token.FSTRING_END, '"')
+        node = Node(syms.fstring, [start, middle, end])
+
+        result = fstring_tstring_to_string(node)
+
+        assert result.type == token.STRING
+        # The prefix should be preserved on the new leaf
+        assert result.prefix == "    "
+        # The value should not include the prefix
+        assert result.value == 'f"world"'
+
+    def test_fstring_tstring_to_string_lineno_propagated(self):
+        # When children have a lineno, the result should inherit it
+        start = Leaf(
+            token.FSTRING_START, 'f"', context=("", (5, 0))
+        )
+        middle = Leaf(token.FSTRING_MIDDLE, "x")
+        end = Leaf(token.FSTRING_END, '"')
+        node = Node(syms.fstring, [start, middle, end])
+
+        result = fstring_tstring_to_string(node)
+
+        assert result.lineno == 5
 
 
 # ---------------------------------------------------------------------------
