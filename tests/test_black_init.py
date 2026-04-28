@@ -43,6 +43,9 @@ from black.parsing import ASTSafetyError, SourceASTParseError
 from black.mode import Mode, Preview, TargetVersion
 from black.parsing import lib2to3_parse
 from black.report import Changed, NothingChanged, Report
+from black import get_sources
+from black.const import DEFAULT_EXCLUDES, STDIN_PLACEHOLDER
+from black import re_compile_maybe_verbose
 
 
 class TestWriteBackFromConfiguration:
@@ -1560,3 +1563,288 @@ class TestContainsAsexpr:
         # Middle child is testlist_gexp
         assert atom_node.children[1].type == black.syms.testlist_gexp
         assert _contains_asexpr(atom_node) is True
+
+
+class TestGetSources:
+    """Tests for the get_sources function."""
+
+    def _make_report(self) -> Report:
+        return Report()
+
+    def _make_include(self):
+        return re_compile_maybe_verbose(r"\.pyi?$")
+
+    def test_get_sources_empty_src_returns_empty_set(self, tmp_path: Path) -> None:
+        # When src is empty, sources should be an empty set (line 777)
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=(),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert result == set()
+
+    def test_get_sources_non_absolute_root_raises(self, tmp_path: Path) -> None:
+        # line 779: root must be absolute
+        report = self._make_report()
+        with pytest.raises(AssertionError, match="INTERNAL ERROR"):
+            get_sources(
+                root=Path("relative/path"),
+                src=(),
+                quiet=False,
+                verbose=False,
+                include=self._make_include(),
+                exclude=None,
+                extend_exclude=None,
+                force_exclude=None,
+                report=report,
+                stdin_filename=None,
+            )
+
+    def test_get_sources_with_valid_python_file(self, tmp_path: Path) -> None:
+        # lines 796-797, 800-826: valid file is added to sources
+        py_file = tmp_path / "example.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=(str(py_file),),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert py_file in result
+
+    def test_get_sources_file_excluded_by_force_exclude(self, tmp_path: Path) -> None:
+        # lines 810-814: file matching force_exclude is skipped
+        py_file = tmp_path / "excluded.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        force_exclude = re_compile_maybe_verbose(r"excluded\.py")
+        result = get_sources(
+            root=tmp_path,
+            src=(str(py_file),),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=force_exclude,
+            report=report,
+            stdin_filename=None,
+        )
+        assert py_file not in result
+
+    def test_get_sources_stdin_without_stdin_filename(self, tmp_path: Path) -> None:
+        # lines 851-854: src="-" without stdin_filename adds stdin path
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=("-",),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert Path("-") in result
+
+    def test_get_sources_stdin_with_stdin_filename(self, tmp_path: Path) -> None:
+        # lines 786-794, 816-817: src="-" with stdin_filename creates STDIN_PLACEHOLDER path
+        stdin_file = tmp_path / "my_input.py"
+        stdin_file.write_text("x = 1\n")
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=("-",),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=str(stdin_file),
+        )
+        # Should contain the STDIN_PLACEHOLDER-prefixed path
+        placeholder_paths = [p for p in result if str(p).startswith(STDIN_PLACEHOLDER)]
+        assert len(placeholder_paths) == 1
+
+    def test_get_sources_stdin_filename_force_excluded(self, tmp_path: Path) -> None:
+        # lines 788-793: stdin_filename matching force_exclude is skipped
+        stdin_file = tmp_path / "my_input.py"
+        stdin_file.write_text("x = 1\n")
+        report = self._make_report()
+        force_exclude = re_compile_maybe_verbose(r"my_input\.py")
+        result = get_sources(
+            root=tmp_path,
+            src=("-",),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=force_exclude,
+            report=report,
+            stdin_filename=str(stdin_file),
+        )
+        assert result == set()
+
+    def test_get_sources_with_directory(self, tmp_path: Path) -> None:
+        # lines 827-850: directory is traversed and Python files are collected
+        sub_dir = tmp_path / "subdir"
+        sub_dir.mkdir()
+        py_file = sub_dir / "module.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=(str(sub_dir),),
+            quiet=False,
+            verbose=False,
+            include=re_compile_maybe_verbose(r"\.py$"),
+            exclude=re_compile_maybe_verbose(r""),  # match nothing
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert py_file in result
+
+    def test_get_sources_invalid_path_calls_err(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        # line 856: invalid path that is not a file or directory calls err()
+        report = self._make_report()
+        nonexistent = str(tmp_path / "no_such_file_or_dir.py")
+        get_sources(
+            root=tmp_path,
+            src=(nonexistent,),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        captured = capsys.readouterr()
+        assert "invalid path" in captured.err
+
+    def test_get_sources_default_exclude_applied_when_none(
+        self, tmp_path: Path
+    ) -> None:
+        # lines 780-781: exclude=None triggers DEFAULT_EXCLUDES to be compiled
+        py_file = tmp_path / "ok.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=(str(py_file),),
+            quiet=False,
+            verbose=False,
+            include=self._make_include(),
+            exclude=None,  # Should compile DEFAULT_EXCLUDES internally
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert py_file in result
+
+    def test_get_sources_verbose_file(self, tmp_path: Path, capsys) -> None:
+        # lines 824-825: verbose=True causes out() for a found file
+        py_file = tmp_path / "verbose_test.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        get_sources(
+            root=tmp_path,
+            src=(str(py_file),),
+            quiet=False,
+            verbose=True,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        captured = capsys.readouterr()
+        assert "Found input source" in captured.err
+
+    def test_get_sources_verbose_directory(self, tmp_path: Path, capsys) -> None:
+        # lines 829-830: verbose=True causes out() for a found directory
+        sub_dir = tmp_path / "mydir"
+        sub_dir.mkdir()
+        report = self._make_report()
+        get_sources(
+            root=tmp_path,
+            src=(str(sub_dir),),
+            quiet=False,
+            verbose=True,
+            include=re_compile_maybe_verbose(r"\.py$"),
+            exclude=re_compile_maybe_verbose(r""),
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        captured = capsys.readouterr()
+        assert "Found input source directory" in captured.err
+
+    def test_get_sources_verbose_stdin(self, tmp_path: Path, capsys) -> None:
+        # lines 852-853: verbose=True causes out() for stdin source
+        report = self._make_report()
+        get_sources(
+            root=tmp_path,
+            src=("-",),
+            quiet=False,
+            verbose=True,
+            include=self._make_include(),
+            exclude=None,
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        captured = capsys.readouterr()
+        assert "stdin" in captured.err
+
+    def test_get_sources_directory_with_default_exclude_uses_gitignore(
+        self, tmp_path: Path
+    ) -> None:
+        # lines 832-836: using_default_exclude=True populates gitignore dict
+        sub_dir = tmp_path / "projdir"
+        sub_dir.mkdir()
+        py_file = sub_dir / "module.py"
+        py_file.write_text("x = 1\n")
+        report = self._make_report()
+        result = get_sources(
+            root=tmp_path,
+            src=(str(sub_dir),),
+            quiet=False,
+            verbose=False,
+            include=re_compile_maybe_verbose(r"\.py$"),
+            exclude=None,  # triggers using_default_exclude=True
+            extend_exclude=None,
+            force_exclude=None,
+            report=report,
+            stdin_filename=None,
+        )
+        assert py_file in result
