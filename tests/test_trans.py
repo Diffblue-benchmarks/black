@@ -774,3 +774,31 @@ class TestStringParenWrapperDoTransform:
         assert len(results) == 3
         for result in results:
             assert isinstance(result, Ok)
+
+
+class TestStringParenWrapperTrailingCommaTupleMatch:
+    """Tests for StringParenWrapper._trailing_comma_tuple_match."""
+
+    def test_trailing_comma_tuple_match_returns_zero_for_bare_string_comma(
+        self,
+    ) -> None:
+        # "hello world", — bare STRING + COMMA at top level should match
+        line = make_line('"hello world",\n')
+        result = StringParenWrapper._trailing_comma_tuple_match(line)
+        assert result == 0
+
+    def test_trailing_comma_tuple_match_returns_none_for_string_only(
+        self,
+    ) -> None:
+        # "hello world" — no COMMA, does not match
+        line = make_line('"hello world"\n')
+        result = StringParenWrapper._trailing_comma_tuple_match(line)
+        assert result is None
+
+    def test_trailing_comma_tuple_match_returns_none_for_assignment(
+        self,
+    ) -> None:
+        # x = "hello world" — more than 2 leaves, does not match
+        line = make_line('x = "hello world"\n')
+        result = StringParenWrapper._trailing_comma_tuple_match(line)
+        assert result is None
