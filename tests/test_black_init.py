@@ -553,6 +553,48 @@ class TestGetFutureImports:
         with pytest.raises(AssertionError, match="Invalid syntax parsing imports"):
             get_future_imports(root)
 
+    def test_docstring_then_future_import(self) -> None:
+        # Covers the docstring continue branch (lines 1602-1607): a module docstring
+        # before the future import is skipped, and scanning continues.
+        src = '"""module docstring"""\nfrom __future__ import annotations\nx = 1\n'
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert "annotations" in result
+
+    def test_non_string_leaf_at_top_stops_scan(self) -> None:
+        # Covers the leaf break branch (line 1609): a bare name expression at top
+        # causes scanning to stop without any future imports collected.
+        src = "x\nfrom __future__ import annotations\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert result == set()
+
+    def test_non_future_module_stops_scan(self) -> None:
+        # Covers line 1617: a from-import of a non-__future__ module stops scanning.
+        src = "from os import path\nfrom __future__ import annotations\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        assert result == set()
+
+    def test_lazy_import_from_stops_scan(self) -> None:
+        # Covers line 1613: an import_from node whose first child is token.LAZY stops
+        # scanning. This requires a synthetic tree since the parser produces a
+        # lazy_import node wrapping import_from, not an import_from with LAZY inside.
+        from blib2to3.pytree import Leaf, Node
+        from blib2to3.pgen2 import token
+        from black import syms
+
+        lazy_leaf = Leaf(token.LAZY, "lazy")
+        # Construct a fake import_from node that starts with a LAZY token
+        import_from_node = Node(syms.import_from, [lazy_leaf])
+        newline = Leaf(token.NEWLINE, "\n")
+        simple_stmt_node = Node(syms.simple_stmt, [import_from_node, newline])
+        root = MagicMock()
+        root.children = [simple_stmt_node]
+
+        result = get_future_imports(root)
+        assert result == set()
+
 
 class TestDetectTargetVersions:
     def test_simple_code(self) -> None:
