@@ -1160,6 +1160,30 @@ class TestCanOmitOpeningParen:
         result = _can_omit_opening_paren(line, first=leaves[0], line_length=88)
         assert isinstance(result, bool)
 
+    def test_remainder_exceeds_line_length(self) -> None:
+        # When a closing bracket linked to 'first' is found, remainder becomes True.
+        # If subsequent leaf lengths push total past line_length, break and return False.
+        lpar = make_leaf(token.LPAR, "(")
+        name = make_leaf(token.NAME, "x")
+        rpar = make_leaf(token.RPAR, ")")
+        rpar.opening_bracket = lpar  # link closing bracket to 'first'
+        long_name = make_leaf(token.NAME, "a" * 100)  # will exceed any small line_length
+        line = make_line(leaves=[lpar, name, rpar, long_name])
+        result = _can_omit_opening_paren(line, first=lpar, line_length=5)
+        assert result is False
+
+    def test_remainder_finds_opening_bracket_resets_remainder(self) -> None:
+        # After closing bracket sets remainder=True, encountering an opening bracket
+        # resets remainder to False; loop finishes without break and returns True.
+        lpar = make_leaf(token.LPAR, "(")
+        name = make_leaf(token.NAME, "x")
+        rpar = make_leaf(token.RPAR, ")")
+        rpar.opening_bracket = lpar  # link closing bracket to 'first'
+        lsqb = make_leaf(token.LSQB, "[")  # opening bracket resets remainder
+        line = make_line(leaves=[lpar, name, rpar, lsqb])
+        result = _can_omit_opening_paren(line, first=lpar, line_length=88)
+        assert result is True
+
 
 class TestCanOmitClosingParen:
     def test_basic_call(self) -> None:
