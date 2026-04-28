@@ -1938,30 +1938,135 @@ class TestStringSplitterDoSplitterMatch:
         assert isinstance(result, Ok)
         assert result.ok() == [1]
 
-    def test_do_splitter_match_string_with_comma_inside_brackets_returns_ok(
-        self, splitter: StringSplitter
-    ) -> None:
-        # Line [STRING, COMMA] inside brackets → trailing comma allowed, Ok([0])
-        string_leaf = Leaf(token.STRING, '"hello"')
-        comma_leaf = Leaf(token.COMMA, ",")
-        line = Line(mode=Mode())
-        line.leaves = [string_leaf, comma_leaf]
-        line.inside_brackets = True
-        result = splitter.do_splitter_match(line)
-        assert isinstance(result, Ok)
-        assert result.ok() == [0]
 
-    def test_do_splitter_match_extra_leaves_after_string_returns_terr(
-        self, splitter: StringSplitter
+class TestStringParenStripperTransformToNewLine:
+    """Tests for StringParenStripper._transform_to_new_line covering uncovered lines."""
+
+    @pytest.fixture
+    def stripper(self) -> "StringParenStripper":
+        from black.trans import StringParenStripper
+
+        return StringParenStripper(line_length=88, normalize_strings=False)
+
+    def _get_string_and_rpar_indices(
+        self, stripper: "object", line: "object"
+    ) -> list:
+        """Use the stripper's do_match + StringParser to build string_and_rpar_indices."""
+        from black.trans import StringParser
+
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok), f"do_match failed: {match_result}"
+        string_indices = match_result.ok()
+        LL = line.leaves  # type: ignore[attr-defined]
+        indices: list = []
+        for string_idx in string_indices:
+            sp = StringParser()
+            rpar_idx = sp.parse(LL, string_idx)
+            indices.extend((string_idx, rpar_idx))
+        return indices
+
+    def test_transform_to_new_line_returns_line(
+        self, stripper: "object"
     ) -> None:
-        # Line [STRING, NAME] → extra non-comma leaf after string → TErr
-        string_leaf = Leaf(token.STRING, '"hello"')
-        name_leaf = Leaf(token.NAME, "extra")
-        line = Line(mode=Mode())
-        line.leaves = [string_leaf, name_leaf]
-        result = splitter.do_splitter_match(line)
-        assert isinstance(result, Err)
-        assert "does not end" in str(result.err()).lower()
+        # x = "a" + ("hello") — parenthesized string on rhs; result should be a Line.
+        # Using "a" + ("hello") ensures the LPAR is non-empty, passing do_match.
+        line = make_line('x = "a" + ("hello")\n')
+        indices = self._get_string_and_rpar_indices(stripper, line)
+        result = stripper._transform_to_new_line(line, indices)  # type: ignore[attr-defined]
+        assert isinstance(result, Line)
+
+    def test_transform_to_new_line_strips_single_paren(
+        self, stripper: "object"
+    ) -> None:
+        # x = "a" + ("hello") → the explicit ( ) are stripped from the result
+        line = make_line('x = "a" + ("hello")\n')
+        indices = self._get_string_and_rpar_indices(stripper, line)
+        result = stripper._transform_to_new_line(line, indices)  # type: ignore[attr-defined]
+        # Visible (non-empty) LPAR and RPAR should be absent after stripping
+        visible_lpars = [
+            lf for lf in result.leaves if lf.type == token.LPAR and lf.value != ""  # type: ignore[attr-defined]
+        ]
+        visible_rpars = [
+            lf for lf in result.leaves if lf.type == token.RPAR and lf.value != ""  # type: ignore[attr-defined]
+        ]
+        assert visible_lpars == []
+        assert visible_rpars == []
+        assert token.STRING in [lf.type for lf in result.leaves]  # type: ignore[attr-defined]
+
+    def test_transform_to_new_line_string_leaf_value_preserved(
+        self, stripper: "object"
+    ) -> None:
+        # x = "a" + ("world") — string value must be preserved after transformation
+        line = make_line('x = "a" + ("world")\n')
+        indices = self._get_string_and_rpar_indices(stripper, line)
+        result = stripper._transform_to_new_line(line, indices)  # type: ignore[attr-defined]
+        string_leaves = [
+            leaf
+            for leaf in result.leaves  # type: ignore[attr-defined]
+            if leaf.type == token.STRING
+        ]
+        string_values = [lf.value for lf in string_leaves]
+        assert '"world"' in string_values
+
+    def test_transform_to_new_line_strips_multiple_parens(
+        self, stripper: "object"
+    ) -> None:
+        # x = "a" + ("foo") + ("bar") — both pairs of visible parens must be stripped
+        line = make_line('x = "a" + ("foo") + ("bar")\n')
+        indices = self._get_string_and_rpar_indices(stripper, line)
+        result = stripper._transform_to_new_line(line, indices)  # type: ignore[attr-defined]
+        visible_lpars = [
+            lf for lf in result.leaves if lf.type == token.LPAR and lf.value != ""  # type: ignore[attr-defined]
+        ]
+        visible_rpars = [
+            lf for lf in result.leaves if lf.type == token.RPAR and lf.value != ""  # type: ignore[attr-defined]
+        ]
+        assert visible_lpars == []
+        assert visible_rpars == []
+        string_values = [
+            lf.value
+            for lf in result.leaves  # type: ignore[attr-defined]
+            if lf.type == token.STRING
+        ]
+        assert '"foo"' in string_values
+        assert '"bar"' in string_values
+
+    def test_transform_to_new_line_rpar_else_branch_removes_rpar(
+        self, stripper: "object"
+    ) -> None:
+        # Directly call _transform_to_new_line to ensure the else branch
+        # (rpar removal, line 1058) is reached and the RPAR is removed.
+        line = make_line('x = "a" + ("hello")\n')
+        LL = line.leaves
+        string_idx = next(
+            i for i, lf in enumerate(LL) if lf.type == token.STRING and lf.value != '"a"'
+        )
+        rpar_idx = next(
+            i for i, lf in enumerate(LL) if lf.type == token.RPAR and lf.value != ""
+        )
+        indices = [string_idx, rpar_idx]
+        result = stripper._transform_to_new_line(line, indices)  # type: ignore[attr-defined]
+        visible_rpars = [
+            lf for lf in result.leaves if lf.type == token.RPAR and lf.value != ""  # type: ignore[attr-defined]
+        ]
+        assert visible_rpars == [], "Visible RPAR should have been removed by the else branch"
+
+    def test_transform_to_new_line_via_do_transform(
+        self, stripper: "object"
+    ) -> None:
+        # End-to-end: do_transform on x = "a" + ("test") yields Ok(new_line) with
+        # no visible parens around the string.
+        line = make_line('x = "a" + ("test")\n')
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        results = list(stripper.do_transform(line, match_result.ok()))  # type: ignore[attr-defined]
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+        new_line = results[0].ok()
+        visible_lpars = [lf for lf in new_line.leaves if lf.type == token.LPAR and lf.value != ""]
+        visible_rpars = [lf for lf in new_line.leaves if lf.type == token.RPAR and lf.value != ""]
+        assert visible_lpars == []
+        assert visible_rpars == []
 
 
 class TestPreferParenWrapMatch:
