@@ -2069,6 +2069,124 @@ class TestStringParenStripperTransformToNewLine:
         assert visible_rpars == []
 
 
+class TestStringParenStripperDoTransform:
+    """Tests for StringParenStripper.do_transform covering uncovered lines."""
+
+    @pytest.fixture
+    def stripper(self) -> "object":
+        from black.trans import StringParenStripper
+
+        return StringParenStripper(line_length=88, normalize_strings=False)
+
+    def test_do_transform_yields_ok_for_paren_wrapped_string(
+        self, stripper: "object"
+    ) -> None:
+        # Line with a paren-wrapped string: x = "a" + ("hello")
+        # do_transform should yield a single Ok result with parens stripped.
+        line = make_line('x = "a" + ("hello")\n')
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+
+    def test_do_transform_result_has_no_visible_parens(
+        self, stripper: "object"
+    ) -> None:
+        # After do_transform, the paren wrapping the string should be removed.
+        line = make_line('x = "a" + ("world")\n')
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        new_line = results[0].ok()
+        visible_lpars = [lf for lf in new_line.leaves if lf.type == token.LPAR and lf.value != ""]
+        visible_rpars = [lf for lf in new_line.leaves if lf.type == token.RPAR and lf.value != ""]
+        assert visible_lpars == []
+        assert visible_rpars == []
+
+    def test_do_transform_extends_string_and_rpar_indices(
+        self, stripper: "object"
+    ) -> None:
+        # Two paren-wrapped strings: both should be included in the transformation.
+        line = make_line('x = "a" + ("foo") + ("bar")\n')
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        assert len(string_indices) == 2  # both ("foo") and ("bar") are matched
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+        new_line = results[0].ok()
+        string_values = [lf.value for lf in new_line.leaves if lf.type == token.STRING]
+        assert '"foo"' in string_values
+        assert '"bar"' in string_values
+
+    def test_do_transform_yields_err_when_lpar_has_comment(
+        self, stripper: "object"
+    ) -> None:
+        # Attach a comment to the LPAR leaf so that should_transform is False.
+        # With only one string group and it having a comment, string_and_rpar_indices
+        # will be empty, causing the else branch (line 1028) to yield Err.
+        line = make_line('x = "a" + ("hello")\n')
+        LL = line.leaves
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        # string_idx - 1 is the LPAR leaf; attach a fake comment to it
+        string_idx = string_indices[0]
+        lpar_leaf = LL[string_idx - 1]
+        comment_leaf = Leaf(token.COMMENT, "# comment")
+        line.comments[id(lpar_leaf)] = [comment_leaf]
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        assert len(results) == 1
+        assert isinstance(results[0], Err)
+
+    def test_do_transform_yields_err_when_rpar_has_comment(
+        self, stripper: "object"
+    ) -> None:
+        # Attach a comment to the RPAR leaf so that should_transform is False.
+        from black.trans import StringParser
+
+        line = make_line('x = "a" + ("hello")\n')
+        LL = line.leaves
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        string_idx = string_indices[0]
+        sp = StringParser()
+        rpar_idx = sp.parse(LL, string_idx)
+        rpar_leaf = LL[rpar_idx]
+        comment_leaf = Leaf(token.COMMENT, "# trailing comment")
+        line.comments[id(rpar_leaf)] = [comment_leaf]
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        assert len(results) == 1
+        assert isinstance(results[0], Err)
+
+    def test_do_transform_skips_commented_group_but_transforms_clean_group(
+        self, stripper: "object"
+    ) -> None:
+        # Two paren-wrapped strings; attach comment to LPAR of first so only
+        # the second is transformed. Result should be Ok (not Err).
+        from black.trans import StringParser
+
+        line = make_line('x = "a" + ("foo") + ("bar")\n')
+        LL = line.leaves
+        match_result = stripper.do_match(line)  # type: ignore[attr-defined]
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        # Attach comment to LPAR of the first string group only
+        first_string_idx = string_indices[0]
+        lpar_leaf = LL[first_string_idx - 1]
+        comment_leaf = Leaf(token.COMMENT, "# comment on first")
+        line.comments[id(lpar_leaf)] = [comment_leaf]
+        results = list(stripper.do_transform(line, string_indices))  # type: ignore[attr-defined]
+        # Second group has no comments → string_and_rpar_indices non-empty → Ok
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+
+
 class TestPreferParenWrapMatch:
     """Tests for BaseStringSplitter._prefer_paren_wrap_match static method."""
 
