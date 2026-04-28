@@ -1493,3 +1493,185 @@ class TestEmptyLineTrackerIfStmtBranchHasFuncNamed:
                     if_stmt, suites[0], "foo"
                 )
                 assert result is False
+
+
+class TestMaybeEmptyLinesForClassOrDefCoverage:
+    """Tests targeting uncovered lines in _maybe_empty_lines_for_class_or_def.
+
+    Uses black.format_str to exercise the code through the full formatting
+    pipeline, which is the most reliable way to test EmptyLineTracker.
+    """
+
+    def test_decorator_before_stub_class_in_pyi_inserts_blank_after(self) -> None:
+        # Line 1093: previous_line.is_decorator and mode.is_pyi and current_line.is_stub_class
+        # -> returns (0, 1) meaning 0 before, 1 after
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        # Decorated stub class followed by another class
+        code = "@deco\nclass Foo: ...\nclass Bar: ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # There should be a blank line between the decorated stub class and Bar
+        assert "\nclass Foo: ...\n\nclass Bar" in result
+
+    def test_depth_increase_in_pyi_returns_zero_zero(self) -> None:
+        # Lines 1099-1100: previous_line.depth < current_line.depth,
+        # (is_class or is_def), and mode.is_pyi -> returns (0, 0)
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Foo:\n    def bar(self): ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # No blank line between class header and first def
+        assert "class Foo:\n    def bar" in result
+
+    def test_depth_increase_without_user_newline_returns_zero(self) -> None:
+        # Line 1101: previous_line.depth < current_line.depth, not pyi,
+        # user_had_newline=False -> returns (0, 0)
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "class Foo:\n    def bar(self): pass\n"
+        result = format_str(code, mode=mode)
+        # No blank line inserted between class header and first method
+        assert "class Foo:\n    def bar" in result
+
+    def test_depth_increase_with_user_newline_returns_one(self) -> None:
+        # Line 1101: previous_line.depth < current_line.depth, not pyi,
+        # user_had_newline=True -> returns (1, 0)
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "class Foo:\n\n    def bar(self): pass\n"
+        result = format_str(code, mode=mode)
+        # User blank line is preserved inside class body
+        assert "class Foo:\n\n    def bar" in result
+
+    def test_pyi_nested_class_then_outer_class_has_blank(self) -> None:
+        # Lines 1125-1126: pyi mode, previous_line.depth > current_line.depth,
+        # previous_line.is_class -> newlines = 1
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Outer:\n    class Inner: ...\nclass Another: ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # Should have blank line between Outer and Another
+        assert "class Outer:" in result
+        assert "\nclass Another" in result
+        assert "\n\nclass Another" in result
+
+    def test_pyi_stub_class_after_stub_class_no_blank(self) -> None:
+        # Lines 1127-1129: pyi mode, current_line.is_stub_class and
+        # previous_line.is_stub_class -> newlines = 0
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Foo: ...\nclass Bar: ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # No blank line between two stub classes
+        assert "class Foo: ...\nclass Bar: ..." in result
+
+    def test_pyi_non_stub_class_after_non_stub_class_has_blank(self) -> None:
+        # Line 1131: pyi mode, current_line.is_class or previous_line.is_class,
+        # same depth, not stub-to-stub -> newlines = 1
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Foo:\n    x: int\nclass Bar:\n    y: int\n"
+        result = format_str(code, mode=mode_pyi)
+        # Blank line between non-stub classes in pyi
+        assert "\n\nclass Bar" in result
+
+    def test_pyi_def_after_method_no_blank(self) -> None:
+        # Lines 1135-1139: pyi mode, previous_line.depth > current_line.depth,
+        # not class involved -> newlines = 1
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Foo:\n    def bar(self): ...\ndef baz(): ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # Should have blank line between class method and top-level def
+        assert "\n\ndef baz" in result
+
+    def test_pyi_def_not_preceded_by_def_top_level_has_blank(self) -> None:
+        # Lines 1185-1186: pyi, def or decorator, not preceded by def,
+        # depth == 0 -> newlines = 1
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "x: int\ndef foo(): ...\n"
+        result = format_str(code, mode=mode_pyi)
+        assert "\n\ndef foo" in result
+
+    def test_pyi_method_not_preceded_by_def_in_class_preserves_min(self) -> None:
+        # Line 1181: pyi, def inside class (depth > 0), not preceded by def -> newlines = min(1, before)
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "class Foo:\n    x: int\n    def method(self): ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # No blank line added between attribute and method (min(1, 0) == 0)
+        assert "    x: int\n    def method" in result
+
+    def test_pyi_def_after_def_no_blank(self) -> None:
+        # Line 1193: pyi mode else branch -> newlines = 0
+        from black import format_str, Mode
+
+        mode_pyi = Mode(is_pyi=True)
+        code = "def foo(): ...\ndef bar(): ...\n"
+        result = format_str(code, mode=mode_pyi)
+        # No blank line between consecutive defs in pyi
+        assert "def foo(): ...\ndef bar(): ..." in result
+
+    def test_normal_mode_stub_def_no_newline_suppresses_blank(self) -> None:
+        # Line 1199: normal mode, previous_line.is_stub_def, not user_had_newline -> newlines = 0
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "def foo(): ...\ndef bar(): ...\n"
+        result = format_str(code, mode=mode)
+        # No two blank lines injected since stub def had no user newline
+        assert "def foo(): ...\ndef bar(): ..." in result
+
+    def test_normal_mode_two_defs_with_newline_gets_two_blanks(self) -> None:
+        # Line 1195: normal mode, newlines = 2 for top-level depth
+        from black import format_str, Mode
+
+        mode = Mode()
+        # Regular function (not stub_def) followed by another function
+        code = "def foo(): pass\ndef bar(): pass\n"
+        result = format_str(code, mode=mode)
+        # Two blank lines between top-level functions
+        assert "\n\n\ndef bar" in result
+
+    def test_normal_mode_nested_def_gets_one_blank(self) -> None:
+        # Line 1195: normal mode, newlines = 1 for non-zero depth
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "class Foo:\n    def a(self): pass\n    def b(self): pass\n"
+        result = format_str(code, mode=mode)
+        # One blank line between methods in a class
+        assert "    def a(self):\n        pass\n\n    def b" in result
+
+    def test_comment_before_def_in_class_no_extra_blank(self) -> None:
+        # Lines 1109-1119: previous_line is comment, same depth, before==0
+        # and semantic_leading_comment conditions
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "class Foo:\n    # comment\n    def bar(self): pass\n"
+        result = format_str(code, mode=mode)
+        # Comment and def remain together without extra blank line
+        assert "    # comment\n    def bar" in result
+
+    def test_comment_before_top_level_def_gets_blank(self) -> None:
+        # Lines 1200-1206: comment_to_add_newlines path where before is adjusted
+        from black import format_str, Mode
+
+        mode = Mode()
+        code = "def foo(): pass\n# leading comment\ndef bar(): pass\n"
+        result = format_str(code, mode=mode)
+        # Comment gets blank line before it, but not between comment and def
+        assert "# leading comment\ndef bar" in result
+        assert "\n\n# leading comment" in result
