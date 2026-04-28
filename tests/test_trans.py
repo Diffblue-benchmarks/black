@@ -1001,3 +1001,69 @@ class TestStringParenWrapperAssignMatch:
         LL = [name_leaf, Leaf(token.EQUAL, "="), string_leaf, extra_leaf]
         result = StringParenWrapper._assign_match(LL)
         assert result is None
+
+
+class TestStringParenWrapperAssertMatch:
+    """Tests for StringParenWrapper._assert_match covering uncovered lines."""
+
+    def test_assert_match_returns_string_idx(self) -> None:
+        # assert x, "message" — standard assert; should return the string idx
+        line = make_line('assert x, "message"\n')
+        LL = line.leaves
+        result = StringParenWrapper._assert_match(LL)
+        assert result is not None
+        assert LL[result].type == token.STRING
+        assert LL[result].value == '"message"'
+
+    def test_assert_match_not_assert_stmt_returns_none(self) -> None:
+        # x = 1 — first leaf's parent is expr_stmt, not assert_stmt; returns None
+        line = make_line("x = 1\n")
+        LL = line.leaves
+        result = StringParenWrapper._assert_match(LL)
+        assert result is None
+
+    def test_assert_match_no_comma_returns_none(self) -> None:
+        # assert True — no comma, so no string idx can be found
+        line = make_line("assert True\n")
+        LL = line.leaves
+        result = StringParenWrapper._assert_match(LL)
+        assert result is None
+
+    def test_assert_match_non_string_after_comma_returns_none(self) -> None:
+        # assert x, 42 — value after comma is NUMBER, not STRING; returns None
+        line = make_line("assert x, 42\n")
+        LL = line.leaves
+        result = StringParenWrapper._assert_match(LL)
+        assert result is None
+
+    def test_assert_match_empty_par_before_string_returns_string_idx(self) -> None:
+        # Manually construct: [assert, x, comma, empty_lpar, "msg"]
+        # Tests the `idx = i + 2` branch when LL[i+1] is an empty LPAR
+        assert_stmt_node = Node(syms.assert_stmt, [])
+        assert_leaf = Leaf(token.NAME, "assert")
+        name_leaf = Leaf(token.NAME, "x")
+        comma_leaf = Leaf(token.COMMA, ",")
+        empty_lpar = Leaf(token.LPAR, "")
+        string_leaf = Leaf(token.STRING, '"msg"')
+        for child in [assert_leaf, name_leaf, comma_leaf, empty_lpar, string_leaf]:
+            assert_stmt_node.append_child(child)
+        LL = [assert_leaf, name_leaf, comma_leaf, empty_lpar, string_leaf]
+        result = StringParenWrapper._assert_match(LL)
+        assert result == 4
+        assert LL[result].type == token.STRING
+
+    def test_assert_match_extra_leaf_after_string_returns_none(self) -> None:
+        # Manually construct: [assert, x, comma, "msg", extra]
+        # After StringParser.parse advances past the string, is_valid_index is True
+        # so the early return is skipped; loop ends without returning, returns None
+        assert_stmt_node = Node(syms.assert_stmt, [])
+        assert_leaf = Leaf(token.NAME, "assert")
+        name_leaf = Leaf(token.NAME, "x")
+        comma_leaf = Leaf(token.COMMA, ",")
+        string_leaf = Leaf(token.STRING, '"msg"')
+        extra_leaf = Leaf(token.NAME, "extra")
+        for child in [assert_leaf, name_leaf, comma_leaf, string_leaf, extra_leaf]:
+            assert_stmt_node.append_child(child)
+        LL = [assert_leaf, name_leaf, comma_leaf, string_leaf, extra_leaf]
+        result = StringParenWrapper._assert_match(LL)
+        assert result is None
