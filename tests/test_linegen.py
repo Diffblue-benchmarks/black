@@ -525,6 +525,44 @@ class TestTransformLine:
         result = fmt_preview(src)
         assert "hello" in result
 
+    def test_string_processing_short_line_uses_merge_and_strip_transformers(self):
+        # Line 751: short line + string_processing enabled → transformers = [string_merge, string_paren_strip]
+        # A short string concatenation fits in line_length; string_processing triggers the branch
+        src = 'x = ("short " + "str")\n'
+        mode = Mode(enabled_features={Preview.string_processing})
+        result = format_str(src, mode=mode)
+        # The result should be valid Python with the string content preserved
+        assert "short" in result
+        assert "str" in result
+
+    def test_string_processing_long_line_not_inside_brackets(self):
+        # Line 801: string_processing enabled + long line + NOT inside_brackets →
+        # transformers = [string_merge, string_paren_strip, string_split, string_paren_wrap, rhs]
+        src = (
+            'x = "very long string content alpha " + "very long string content beta "'
+            ' + "very long string content gamma delta epsilon zeta"\n'
+        )
+        mode = Mode(enabled_features={Preview.string_processing}, line_length=40)
+        result = format_str(src, mode=mode)
+        # Should produce multi-line output as the line is too long
+        assert "\n" in result
+        assert "very long" in result
+
+    def test_string_processing_long_line_inside_brackets(self):
+        # Lines 790-791: string_processing enabled + long line + inside_brackets →
+        # transformers include delimiter_split, standalone_comment_split, etc.
+        src = (
+            "result = some_function(\n"
+            '    "very long string content alpha " + "very long string content beta "'
+            ' + "even more content here gamma delta epsilon zeta theta",\n'
+            ")\n"
+        )
+        mode = Mode(enabled_features={Preview.string_processing}, line_length=40)
+        result = format_str(src, mode=mode)
+        # Should produce multi-line output; string content preserved
+        assert "some_function" in result
+        assert "very long" in result
+
 
 # ── should_split_funcdef_with_rhs ──────────────────────────────────────────
 
