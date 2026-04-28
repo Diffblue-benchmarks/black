@@ -2938,6 +2938,114 @@ class TestStringMergerValidateMsg:
         assert "pragma" in str(result.err())
 
 
+class TestStringMergerMergeStringGroup:
+    """Tests for StringMerger._merge_string_group.
+
+    Targets the uncovered lines in _merge_string_group (lines 561-599):
+    the validation loop, the early-return TErr path, and the line-building loop.
+    """
+
+    @pytest.fixture
+    def merger(self) -> StringMerger:
+        return StringMerger(line_length=88, normalize_strings=True)
+
+    def _first_string_idx(self, line: object) -> int:
+        """Return the index of the first STRING leaf in a line."""
+        for i, leaf in enumerate(line.leaves):  # type: ignore[attr-defined]
+            if leaf.type == token.STRING:
+                return i
+        raise ValueError("No STRING leaf in line")
+
+    def test_merge_string_group_returns_ok_for_adjacent_plain_strings(
+        self, merger: StringMerger
+    ) -> None:
+        # Two adjacent plain strings pass validation → Ok result (covers 561-599).
+        line = make_all_lines('x = "hello" " world"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Ok)
+
+    def test_merge_string_group_merged_leaf_contains_both_substrings(
+        self, merger: StringMerger
+    ) -> None:
+        # The new line contains exactly one STRING leaf with the merged content.
+        line = make_all_lines('x = "hello" " world"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        string_leaves = [lf for lf in new_line.leaves if lf.type == token.STRING]
+        assert len(string_leaves) == 1
+        assert "hello" in string_leaves[0].value
+        assert "world" in string_leaves[0].value
+
+    def test_merge_string_group_non_string_leaves_preserved(
+        self, merger: StringMerger
+    ) -> None:
+        # Non-string leaves (NAME, EQUAL) are preserved in the new line
+        # via append_leaves (covers line 597).
+        line = make_all_lines('x = "hello" " world"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        leaf_values = [lf.value for lf in new_line.leaves]
+        assert "x" in leaf_values
+        assert "=" in leaf_values
+
+    def test_merge_string_group_individual_leaves_replaced_by_merged(
+        self, merger: StringMerger
+    ) -> None:
+        # The new line has one merged string, not the two originals
+        # (covers the continue path at lines 588-595).
+        line = make_all_lines('x = "foo" "bar"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        string_leaves = [lf for lf in new_line.leaves if lf.type == token.STRING]
+        assert len(string_leaves) == 1
+
+    def test_merge_string_group_returns_err_when_all_indices_fail_validation(
+        self, merger: StringMerger
+    ) -> None:
+        # Raw strings fail _validate_msg; merged_string_idx_dict stays empty
+        # → TErr("No string group is merged") (covers lines 569-570, 575-576).
+        line = make_all_lines('x = r"hello" r" world"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Err)
+        assert "No string group is merged" in str(result.err())
+
+    def test_merge_string_group_skips_invalid_index_merges_valid_index(
+        self, merger: StringMerger
+    ) -> None:
+        # Passing index 0 (a NAME leaf) alongside the real string index:
+        # index 0 fails _validate_msg (too few strings) → continue (line 570),
+        # real string index succeeds → merged_string_idx_dict non-empty → Ok.
+        # Covers both 569-570 (Err branch) and 571 in the same call.
+        line = make_all_lines('x = "good" "merge"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [0, string_idx])
+        assert isinstance(result, Ok)
+
+    def test_merge_string_group_three_strings_merged_into_one(
+        self, merger: StringMerger
+    ) -> None:
+        # Three adjacent plain strings all pass validation and are merged.
+        line = make_all_lines('x = "a" "b" "c"\n')[0]
+        string_idx = self._first_string_idx(line)
+        result = merger._merge_string_group(line, [string_idx])
+        assert isinstance(result, Ok)
+        new_line = result.ok()
+        string_leaves = [lf for lf in new_line.leaves if lf.type == token.STRING]
+        assert len(string_leaves) == 1
+        merged_value = string_leaves[0].value
+        assert "a" in merged_value
+        assert "b" in merged_value
+        assert "c" in merged_value
+
+
 class TestStringMergerMakeNaked:
     """Tests for StringMerger.make_naked (nested in _merge_one_string_group).
 
