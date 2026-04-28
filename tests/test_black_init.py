@@ -693,6 +693,184 @@ class TestFormatFileInPlace:
         finally:
             tmp_path.unlink()
 
+    def test_ipynb_file_sets_is_ipynb_mode(self) -> None:
+        import json
+
+        # .ipynb suffix triggers mode = replace(mode, is_ipynb=True) (line 973)
+        nb = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "code", "source": ["x=1"]},
+            ],
+        }
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".ipynb", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(json.dumps(nb))
+            tmp_path = Path(f.name)
+        try:
+            changed = format_file_in_place(
+                src=tmp_path,
+                fast=True,
+                mode=mode,
+                write_back=WriteBack.YES,
+            )
+            assert changed is True
+        finally:
+            tmp_path.unlink()
+
+    def test_invalid_ipynb_raises_value_error(self) -> None:
+        # Invalid JSON in .ipynb file triggers JSONDecodeError -> ValueError (lines 987-990)
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".ipynb", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("not valid json {{{")
+            tmp_path = Path(f.name)
+        try:
+            with pytest.raises(ValueError, match="cannot be parsed as valid Jupyter notebook"):
+                format_file_in_place(
+                    src=tmp_path,
+                    fast=True,
+                    mode=mode,
+                    write_back=WriteBack.NO,
+                )
+        finally:
+            tmp_path.unlink()
+
+    def test_skip_source_first_line_reads_header(self) -> None:
+        # skip_source_first_line=True reads first line as header (line 979)
+        mode = Mode(skip_source_first_line=True)
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("# shebang line\nx=1\n")
+            tmp_path = Path(f.name)
+        try:
+            changed = format_file_in_place(
+                src=tmp_path,
+                fast=True,
+                mode=mode,
+                write_back=WriteBack.YES,
+            )
+            assert changed is True
+            content = tmp_path.read_text(encoding="utf-8")
+            assert content.startswith("# shebang line\n")
+            assert "x = 1" in content
+        finally:
+            tmp_path.unlink()
+
+    def test_write_back_diff_writes_to_stdout(self) -> None:
+        # WriteBack.DIFF triggers diff generation and writing to stdout (lines 998-1018)
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            buf = io.BytesIO()
+            with patch("sys.stdout") as mock_stdout:
+                mock_stdout.buffer = buf
+                mock_stdout.buffer.write = buf.write
+                changed = format_file_in_place(
+                    src=tmp_path,
+                    fast=True,
+                    mode=mode,
+                    write_back=WriteBack.DIFF,
+                )
+            assert changed is True
+            output = buf.getvalue().decode("utf-8", errors="replace")
+            assert "x=1" in output or "x = 1" in output
+        finally:
+            tmp_path.unlink()
+
+    def test_write_back_color_diff_writes_to_stdout(self) -> None:
+        # WriteBack.COLOR_DIFF triggers color_diff path (lines 1006-1007)
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            buf = io.BytesIO()
+            with patch("sys.stdout") as mock_stdout:
+                mock_stdout.buffer = buf
+                mock_stdout.buffer.write = buf.write
+                changed = format_file_in_place(
+                    src=tmp_path,
+                    fast=True,
+                    mode=mode,
+                    write_back=WriteBack.COLOR_DIFF,
+                )
+            assert changed is True
+        finally:
+            tmp_path.unlink()
+
+    def test_write_back_diff_with_lock(self) -> None:
+        # WriteBack.DIFF with a lock uses lock context manager (lines 1009-1010)
+        import threading
+
+        mode = Mode()
+        lock = threading.Lock()
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            buf = io.BytesIO()
+            with patch("sys.stdout") as mock_stdout:
+                mock_stdout.buffer = buf
+                mock_stdout.buffer.write = buf.write
+                changed = format_file_in_place(
+                    src=tmp_path,
+                    fast=True,
+                    mode=mode,
+                    write_back=WriteBack.DIFF,
+                    lock=lock,
+                )
+            assert changed is True
+        finally:
+            tmp_path.unlink()
+
+    def test_write_back_diff_with_ipynb(self) -> None:
+        import json
+
+        # WriteBack.DIFF with .ipynb triggers ipynb_diff path (line 1002)
+        nb_original = {
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 4,
+            "cells": [
+                {"cell_type": "code", "source": ["x=1"]},
+            ],
+        }
+        mode = Mode()
+        with tempfile.NamedTemporaryFile(
+            suffix=".ipynb", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(json.dumps(nb_original))
+            tmp_path = Path(f.name)
+        try:
+            buf = io.BytesIO()
+            with patch("sys.stdout") as mock_stdout:
+                mock_stdout.buffer = buf
+                mock_stdout.buffer.write = buf.write
+                changed = format_file_in_place(
+                    src=tmp_path,
+                    fast=True,
+                    mode=mode,
+                    write_back=WriteBack.DIFF,
+                )
+            assert changed is True
+        finally:
+            tmp_path.unlink()
+
 
 class TestGetFutureImports:
     def test_no_future_imports(self) -> None:
