@@ -637,6 +637,175 @@ class TestReformatOne:
                 report=report,
             )
 
+    def test_stdin_placeholder_path_is_treated_as_stdin(self) -> None:
+        from black.const import STDIN_PLACEHOLDER
+
+        mode = Mode()
+        report = Report()
+        # src starts with STDIN_PLACEHOLDER → is_stdin=True; prefix stripped (lines 915, 918)
+        src = Path(f"{STDIN_PLACEHOLDER}test.py")
+        with patch("black.format_stdin_to_stdout", return_value=False) as mock_fmt:
+            reformat_one(
+                src=src,
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+        assert mock_fmt.called
+
+    def test_stdin_placeholder_pyi_suffix_sets_is_pyi(self) -> None:
+        from black.const import STDIN_PLACEHOLDER
+
+        mode = Mode()
+        report = Report()
+        # .pyi suffix in stdin placeholder path → mode.is_pyi=True (line 924)
+        src = Path(f"{STDIN_PLACEHOLDER}test.pyi")
+        with patch("black.format_stdin_to_stdout", return_value=False) as mock_fmt:
+            reformat_one(
+                src=src,
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+        call_kwargs = mock_fmt.call_args.kwargs
+        assert call_kwargs["mode"].is_pyi is True
+
+    def test_stdin_placeholder_ipynb_suffix_sets_is_ipynb(self) -> None:
+        from black.const import STDIN_PLACEHOLDER
+
+        mode = Mode()
+        report = Report()
+        # .ipynb suffix in stdin placeholder path → mode.is_ipynb=True (line 926)
+        src = Path(f"{STDIN_PLACEHOLDER}test.ipynb")
+        with patch("black.format_stdin_to_stdout", return_value=False) as mock_fmt:
+            reformat_one(
+                src=src,
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+        call_kwargs = mock_fmt.call_args.kwargs
+        assert call_kwargs["mode"].is_ipynb is True
+
+    def test_stdin_format_changed_sets_changed_yes(self) -> None:
+        mode = Mode()
+        report = Report()
+        # format_stdin_to_stdout returns True → changed=YES (line 930)
+        with patch("black.format_stdin_to_stdout", return_value=True):
+            reformat_one(
+                src=Path("-"),
+                fast=True,
+                write_back=WriteBack.YES,
+                mode=mode,
+                report=report,
+            )
+        assert report.change_count == 1
+
+    def test_cached_file_sets_changed_cached(self) -> None:
+        mode = Mode()
+        report = Report()
+        # cache.is_changed returns False → changed=CACHED (line 938)
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x = 1\n")
+            tmp_path = Path(f.name)
+        try:
+            with patch("black.Cache.read") as mock_cache_read:
+                mock_cache = Mock()
+                mock_cache.is_changed.return_value = False
+                mock_cache_read.return_value = mock_cache
+                reformat_one(
+                    src=tmp_path,
+                    fast=True,
+                    write_back=WriteBack.YES,
+                    mode=mode,
+                    report=report,
+                )
+            assert report.same_count == 1
+        finally:
+            tmp_path.unlink()
+
+    def test_cache_write_called_when_write_back_yes_and_changed(self) -> None:
+        mode = Mode()
+        report = Report()
+        # cache.write is called when write_back=YES and file was changed (line 947)
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x=1\n")
+            tmp_path = Path(f.name)
+        try:
+            with patch("black.Cache.read") as mock_cache_read:
+                mock_cache = Mock()
+                mock_cache.is_changed.return_value = True
+                mock_cache_read.return_value = mock_cache
+                reformat_one(
+                    src=tmp_path,
+                    fast=True,
+                    write_back=WriteBack.YES,
+                    mode=mode,
+                    report=report,
+                )
+            assert mock_cache.write.called
+        finally:
+            tmp_path.unlink()
+
+    def test_exception_verbose_prints_traceback(self) -> None:
+        mode = Mode()
+        report = Report(verbose=True)
+        # Exception in format_file_in_place → verbose=True prints traceback (lines 950, 951)
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x = 1\n")
+            tmp_path = Path(f.name)
+        try:
+            with patch(
+                "black.format_file_in_place", side_effect=RuntimeError("boom")
+            ):
+                with patch("black.traceback.print_exc") as mock_traceback:
+                    reformat_one(
+                        src=tmp_path,
+                        fast=True,
+                        write_back=WriteBack.NO,
+                        mode=mode,
+                        report=report,
+                        no_cache=True,
+                    )
+            assert mock_traceback.called
+            assert report.failure_count == 1
+        finally:
+            tmp_path.unlink()
+
+    def test_exception_non_verbose_calls_report_failed(self) -> None:
+        mode = Mode()
+        report = Report(verbose=False)
+        # Exception in format_file_in_place → report.failed called (lines 949, 952)
+        with tempfile.NamedTemporaryFile(
+            suffix=".py", mode="w", delete=False, encoding="utf-8"
+        ) as f:
+            f.write("x = 1\n")
+            tmp_path = Path(f.name)
+        try:
+            with patch(
+                "black.format_file_in_place", side_effect=RuntimeError("test error")
+            ):
+                reformat_one(
+                    src=tmp_path,
+                    fast=True,
+                    write_back=WriteBack.NO,
+                    mode=mode,
+                    report=report,
+                    no_cache=True,
+                )
+            assert report.failure_count == 1
+        finally:
+            tmp_path.unlink()
+
 
 class TestFormatFileInPlace:
     def test_formats_file_in_place(self) -> None:
