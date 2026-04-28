@@ -436,6 +436,52 @@ class TestVisitString:
         result = fmt("x = 'hello'\n", string_normalization=False)
         assert result == "x = 'hello'\n"
 
+    def test_docstring_no_string_normalization(self):
+        # Covers line 482 (docstring = leaf.value when normalization is off)
+        # and line 548 (single-char quote path, quote_len != 3)
+        src = 'def foo():\n    "my docstring"\n    pass\n'
+        result = fmt(src, string_normalization=False)
+        assert '"my docstring"' in result
+
+    def test_docstring_trailing_quote_char_padded(self):
+        # Covers line 507: docstring[-1] == quote_char -> docstring += " "
+        src = 'def foo():\n    """x" """\n    pass\n'
+        result = fmt(src)
+        assert '"""x" """' in result
+
+    def test_docstring_trailing_backslash_padded(self):
+        # Covers lines 509, 510, 513, 514: odd trailing backslash -> add space
+        src = 'def foo():\n    r"""foo\\ """\n    pass\n'
+        result = fmt(src)
+        assert 'r"""foo\\ """' in result
+
+    def test_docstring_whitespace_only_content(self):
+        # Covers lines 515, 516: whitespace-only content becomes " " (single space)
+        src = 'def foo():\n    """   """\n    pass\n'
+        result = fmt(src)
+        assert '""" """' in result
+
+    def test_multiline_docstring_long_last_line_adds_newline(self):
+        # Covers line 544: multiline docstring where last line + closing quotes
+        # exceed line_length and closing quotes are moved to a new line
+        src = (
+            'def foo():\n'
+            '    """Line one.\n'
+            '    A very long second line that exceeds our length limit here."""\n'
+            '    pass\n'
+        )
+        result = fmt(src, line_length=40)
+        # Closing quotes should be placed on their own line
+        assert '\n    """\n' in result
+
+    def test_module_docstring_newline_before_close_quotes(self):
+        # Covers lines 541, 542: multiline module-level docstring where the
+        # closing """ is already on its own line (leaf.value[-4] == "\n")
+        src = '"""module doc\nlong second line here.\n"""\n'
+        result = fmt(src, line_length=15)
+        assert '"""module doc' in result
+        assert 'long second line here.' in result
+
 
 # ── LineGenerator.visit_NUMBER ─────────────────────────────────────────────
 
