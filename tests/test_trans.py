@@ -3185,3 +3185,64 @@ class TestStringMergerRemoveBackslashLineContinuation:
         assert isinstance(result, Ok)
         new_line = result.ok()
         assert len(new_line.leaves) == len(line.leaves)
+
+
+class TestStringMergerDoTransform:
+    """Tests for StringMerger.do_transform covering uncovered lines 477-502."""
+
+    @pytest.fixture
+    def merger(self) -> StringMerger:
+        return StringMerger(line_length=88, normalize_strings=True)
+
+    def test_do_transform_adjacent_strings_yields_ok(
+        self, merger: StringMerger
+    ) -> None:
+        # Adjacent strings: _remove_backslash returns Err (no \\n),
+        # _merge_string_group returns Ok → line 489 is False → yields Ok(new_line).
+        # Covers lines 477, 479, 482(False), 485, 486(True→487), 489(False), 502.
+        line = make_all_lines('x = "hello" " world"\n')[0]
+        match_result = merger.do_match(line)
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        results = list(merger.do_transform(line, string_indices))
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+        merged_line = results[0].ok()
+        assert '"hello world"' in str(merged_line)
+
+    def test_do_transform_backslash_continuation_yields_ok(
+        self, merger: StringMerger
+    ) -> None:
+        # String with \\n: _remove_backslash returns Ok (has \\n),
+        # _merge_string_group returns Err (single string, not enough to merge).
+        # Covers lines 477, 479, 482(True→483), 485, 486(False), 489(False), 502.
+        src = 'x = "hello\\\nworld"\n'
+        line = make_line(src)
+        match_result = merger.do_match(line)
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        results = list(merger.do_transform(line, string_indices))
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+
+    def test_do_transform_both_fail_yields_err_with_chained_causes(
+        self, merger: StringMerger
+    ) -> None:
+        # Raw adjacent strings: _remove_backslash returns Err (no \\n),
+        # _merge_string_group returns Err (_validate_msg rejects raw strings).
+        # Covers lines 477, 479, 482(False), 485, 486(False), 489(True),
+        # 490, 491, 492, 497, 498, 500.
+        line = make_all_lines('x = r"hello" r" world"\n')[0]
+        match_result = merger.do_match(line)
+        assert isinstance(match_result, Ok)
+        string_indices = match_result.ok()
+        results = list(merger.do_transform(line, string_indices))
+        assert len(results) == 1
+        assert isinstance(results[0], Err)
+        outer_err = results[0].err()
+        assert isinstance(outer_err, CannotTransform)
+        # Verify __cause__ chaining: outer → msg_cant_transform → rblc_cant_transform
+        assert outer_err.__cause__ is not None
+        assert isinstance(outer_err.__cause__, CannotTransform)
+        assert outer_err.__cause__.__cause__ is not None
+        assert isinstance(outer_err.__cause__.__cause__, CannotTransform)
