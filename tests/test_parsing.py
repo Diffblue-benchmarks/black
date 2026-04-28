@@ -211,6 +211,24 @@ class TestStringifyAstInternal:
         result = list(_stringify_ast(node, []))
         assert len(result) > 0
 
+    def test_delete_parenthesized_tuple_target_uses_unwrap_path(self) -> None:
+        # del (a, b) produces Delete(targets=[Tuple(...)]), which triggers the
+        # tuple-unwrapping branch (lines 222-223 in parsing.py)
+        node = ast.parse("del (a, b)")
+        result = list(_stringify_ast(node, []))
+        # Both variable names should appear in the stringified output
+        assert any("'a'" in line for line in result)
+        assert any("'b'" in line for line in result)
+
+    def test_missing_optional_field_skips_via_attribute_error(self) -> None:
+        # Create an AST node without populating all fields; getattr will raise
+        # AttributeError for the missing field, which should be caught and skipped
+        # (lines 208-209 in parsing.py)
+        node = ast.Name()  # 'ctx' and 'id' fields are not set
+        # Should not raise; the AttributeError is caught internally
+        result = list(_stringify_ast(node, []))
+        assert any("Name(" in line for line in result)
+
     def test_docstring_normalization(self) -> None:
         # Docstrings (strings in Expr with 2+ parent levels) should be normalized
         code = 'def foo():\n    """  hello  \n  world  """\n    pass\n'
