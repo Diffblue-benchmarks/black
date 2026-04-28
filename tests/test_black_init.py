@@ -674,6 +674,45 @@ class TestIsUnpackingComprehension:
             result = is_unpacking_comprehension(n)
             assert result is False
 
+    def test_listmaker_without_comp_for_returns_false(self) -> None:
+        # Parse [a, b] which creates a listmaker node with no comp_for child
+        src = "[a, b]\n"
+        tree = lib2to3_parse(src)
+        listmaker_node = None
+        for n in tree.pre_order():
+            if hasattr(n, "type") and n.type == black.syms.listmaker:
+                listmaker_node = n
+                break
+        assert listmaker_node is not None, "Expected a listmaker node in [a, b]"
+        # Has right type but no comp_for child → returns False (covers lines 1538, 1541)
+        assert is_unpacking_comprehension(listmaker_node) is False
+
+    def test_listmaker_with_comp_for_non_star_first_child_returns_false(self) -> None:
+        # Parse [x for x in y] which creates a listmaker with comp_for but first child is NAME
+        src = "[x for x in y]\n"
+        tree = lib2to3_parse(src)
+        listmaker_node = None
+        for n in tree.pre_order():
+            if hasattr(n, "type") and n.type == black.syms.listmaker:
+                listmaker_node = n
+                break
+        assert listmaker_node is not None, "Expected a listmaker node in [x for x in y]"
+        # Has comp_for but first child is not star_expr → returns False (covers lines 1543, 1544)
+        assert is_unpacking_comprehension(listmaker_node) is False
+
+    def test_listmaker_with_star_expr_and_comp_for_returns_true(self) -> None:
+        # Parse [*x for x in y] which creates a listmaker with star_expr first child and comp_for
+        src = "[*x for x in y]\n"
+        tree = lib2to3_parse(src)
+        listmaker_node = None
+        for n in tree.pre_order():
+            if hasattr(n, "type") and n.type == black.syms.listmaker:
+                listmaker_node = n
+                break
+        assert listmaker_node is not None, "Expected a listmaker node in [*x for x in y]"
+        # Has comp_for and star_expr as first child → returns True (covers lines 1543, 1544)
+        assert is_unpacking_comprehension(listmaker_node) is True
+
 
 class TestContainsAsexpr:
     def test_leaf_returns_false(self) -> None:
