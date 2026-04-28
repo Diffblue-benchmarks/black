@@ -469,6 +469,52 @@ def test_convert_nodes_to_standalone_comment_with_nodes():
         _convert_nodes_to_standalone_comment([child], newline=newline)
 
 
+def test_convert_nodes_to_standalone_comment_no_parent():
+    # Node without a parent -> early return on line 366 (not parent)
+    orphan = Leaf(1, "x")  # no parent assigned
+    assert orphan.parent is None
+    src_node = lib2to3_parse("y = 1\n")
+    newline = None
+    for leaf in src_node.pre_order():
+        if hasattr(leaf, "type") and leaf.type == NEWLINE:
+            newline = leaf
+            break
+    assert newline is not None
+    # Should return early without error because orphan.parent is None
+    _convert_nodes_to_standalone_comment([orphan], newline=newline)
+
+
+def test_convert_nodes_to_standalone_comment_with_newline_prefix():
+    # newline has a trailing comment prefix -> covers lines 372-373
+    src = "x = 1\ny = 2\n"
+    src_node = lib2to3_parse(src)
+    newline = None
+    for leaf in src_node.pre_order():
+        if hasattr(leaf, "type") and leaf.type == NEWLINE:
+            newline = leaf
+            break
+    assert newline is not None
+    newline.prefix = "  # trailing comment"
+    child = src_node.children[0]
+    _convert_nodes_to_standalone_comment([child], newline=newline)
+    # The prefix should have been cleared
+    assert newline.prefix == ""
+
+
+def test_convert_nodes_to_standalone_comment_multiple_nodes():
+    # Multiple nodes -> covers line 376 (node.remove() in for loop)
+    src = "x = 1\ny = 2\nz = 3\n"
+    src_node = lib2to3_parse(src)
+    newline = None
+    for leaf in src_node.pre_order():
+        if hasattr(leaf, "type") and leaf.type == NEWLINE:
+            newline = leaf
+            break
+    assert newline is not None
+    children = list(src_node.children[:2])
+    _convert_nodes_to_standalone_comment(children, newline=newline)
+
+
 # ---------------------------------------------------------------------------
 # _TopLevelStatementsVisitor integration via convert_unchanged_lines
 # ---------------------------------------------------------------------------
