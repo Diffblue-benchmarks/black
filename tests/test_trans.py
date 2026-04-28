@@ -14,6 +14,7 @@ from black.trans import (
     StringMerger,
     StringParenWrapper,
     StringParser,
+    StringSplitter,
     TErr,
     _toggle_fexpr_quotes,
     fstring_contains_expr,
@@ -1283,3 +1284,64 @@ class TestStringParenWrapperDoSplitterMatch:
         line = make_line('x = "short"\n')
         result = wrapper.do_splitter_match(line)
         assert isinstance(result, Ok)
+
+
+class TestGetStringOperatorLeaves:
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    def test_empty_list_raises_index_error(self, splitter: StringSplitter) -> None:
+        # LL is empty — accessing LL[0] raises IndexError (no bounds check in method)
+        with pytest.raises(IndexError):
+            splitter._get_string_operator_leaves([])
+
+    def test_non_operator_leaf_returns_empty(self, splitter: StringSplitter) -> None:
+        # First leaf is a STRING, not in STRING_OPERATORS or NAME — loop body skipped
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([string_leaf])
+        assert result == []
+
+    def test_plus_operator_leaf_collected(self, splitter: StringSplitter) -> None:
+        # token.PLUS is in STRING_OPERATORS — one iteration of the loop
+        plus_leaf = Leaf(token.PLUS, "+")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([plus_leaf, string_leaf])
+        assert len(result) == 1
+        assert result[0].type == token.PLUS
+        assert result[0].value == "+"
+
+    def test_name_leaf_collected(self, splitter: StringSplitter) -> None:
+        # token.NAME is explicitly added to the check — should be collected
+        name_leaf = Leaf(token.NAME, "not")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([name_leaf, string_leaf])
+        assert len(result) == 1
+        assert result[0].type == token.NAME
+        assert result[0].value == "not"
+
+    def test_multiple_operator_leaves_collected(self, splitter: StringSplitter) -> None:
+        # Two NAME leaves before a STRING leaf — both should be collected
+        name1 = Leaf(token.NAME, "not")
+        name2 = Leaf(token.NAME, "in")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([name1, name2, string_leaf])
+        assert len(result) == 2
+        assert result[0].value == "not"
+        assert result[1].value == "in"
+
+    def test_whitespace_stripped_from_leaf_value(self, splitter: StringSplitter) -> None:
+        # Leaf with surrounding whitespace — strip() should be applied
+        plus_leaf = Leaf(token.PLUS, " + ")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([plus_leaf, string_leaf])
+        assert len(result) == 1
+        assert result[0].value == "+"
+
+    def test_percent_operator_leaf_collected(self, splitter: StringSplitter) -> None:
+        # token.PERCENT is in STRING_OPERATORS
+        percent_leaf = Leaf(token.PERCENT, "%")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        result = splitter._get_string_operator_leaves([percent_leaf, string_leaf])
+        assert len(result) == 1
+        assert result[0].type == token.PERCENT
