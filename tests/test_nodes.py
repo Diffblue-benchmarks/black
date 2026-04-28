@@ -1117,6 +1117,51 @@ class TestIsOneSequenceBetween:
         lpar, x, rpar = self._make_leaves_with_brackets()
         assert is_one_sequence_between(lpar, rpar, [lpar, x, rpar]) is True
 
+    def test_one_comma_no_special_parent(self):
+        # Comma at correct depth but no arglist/typedargslist parent: commas==1 < 2
+        lpar = Leaf(token.LPAR, "(")
+        x = Leaf(token.NAME, "x")
+        comma = Leaf(token.COMMA, ",")
+        y = Leaf(token.NAME, "y")
+        rpar = Leaf(token.RPAR, ")")
+        lpar.bracket_depth = 0
+        x.bracket_depth = 1
+        comma.bracket_depth = 1
+        y.bracket_depth = 1
+        rpar.bracket_depth = 0
+        # comma has no parent, so only one comma counted
+        assert is_one_sequence_between(lpar, rpar, [lpar, x, comma, y, rpar]) is True
+
+    def test_comma_with_arglist_parent_returns_false(self):
+        # Comma whose parent is syms.arglist triggers the extra commas += 1 and break
+        lpar = Leaf(token.LPAR, "(")
+        x = Leaf(token.NAME, "x")
+        comma = Leaf(token.COMMA, ",")
+        y = Leaf(token.NAME, "y")
+        rpar = Leaf(token.RPAR, ")")
+        lpar.bracket_depth = 0
+        x.bracket_depth = 1
+        comma.bracket_depth = 1
+        y.bracket_depth = 1
+        rpar.bracket_depth = 0
+        Node(syms.arglist, [x, comma, y])
+        assert is_one_sequence_between(lpar, rpar, [lpar, x, comma, y, rpar]) is False
+
+    def test_comma_with_typedargslist_parent_returns_false(self):
+        # Comma whose parent is syms.typedargslist triggers the extra commas += 1 and break
+        lpar = Leaf(token.LPAR, "(")
+        x = Leaf(token.NAME, "x")
+        comma = Leaf(token.COMMA, ",")
+        y = Leaf(token.NAME, "y")
+        rpar = Leaf(token.RPAR, ")")
+        lpar.bracket_depth = 0
+        x.bracket_depth = 1
+        comma.bracket_depth = 1
+        y.bracket_depth = 1
+        rpar.bracket_depth = 0
+        Node(syms.typedargslist, [x, comma, y])
+        assert is_one_sequence_between(lpar, rpar, [lpar, x, comma, y, rpar]) is False
+
 
 # ---------------------------------------------------------------------------
 # get_annotation_type / is_part_of_annotation
