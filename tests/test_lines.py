@@ -2594,3 +2594,81 @@ class TestLineAppendComment:
         assert result is True
         assert id(last) in line.comments
         assert comment in line.comments[id(last)]
+
+
+class TestHasMagicTrailingComma:
+    """Tests for Line.has_magic_trailing_comma."""
+
+    def _make_line_with_parsed_leaves(self, code: str, closing_type: int) -> tuple:
+        """Parse code and return (line, closing_leaf) with bracket_depth set."""
+        tree = lib2to3_parse(code)
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+        closing = next(l for l in leaves if l.type == closing_type)
+        # find matching opening bracket
+        open_type = {token.RPAR: token.LPAR, token.RSQB: token.LSQB, token.RBRACE: token.LBRACE}[closing_type]
+        opening = next(l for l in leaves if l.type == open_type)
+        closing.opening_bracket = opening
+        closing.bracket_depth = 0
+        opening.bracket_depth = 0
+        for l in leaves:
+            if l not in (opening, closing) and l.type not in (token.NEWLINE, token.ENDMARKER):
+                l.bracket_depth = 1
+        # line leaves: everything except the closing bracket, NEWLINE, ENDMARKER
+        line_leaves = [l for l in leaves if l.type not in (closing_type, token.NEWLINE, token.ENDMARKER)]
+        mode = make_mode()
+        line = Line(mode=mode)
+        line.leaves = line_leaves
+        return line, closing
+
+    def test_returns_false_when_closing_not_bracket(self) -> None:
+        # line 342-347: closing.type not in CLOSING_BRACKETS
+        line = make_line(leaves=[make_leaf(token.COMMA, ",")])
+        closing = make_leaf(token.NAME, "x")
+        assert line.has_magic_trailing_comma(closing) is False
+
+    def test_returns_false_when_no_leaves(self) -> None:
+        # line 342-347: self.leaves is empty
+        line = make_line()
+        closing = make_leaf(token.RPAR, ")")
+        assert line.has_magic_trailing_comma(closing) is False
+
+    def test_returns_false_when_last_leaf_not_comma(self) -> None:
+        # line 342-347: last leaf is not COMMA
+        line = make_line(leaves=[make_leaf(token.NAME, "x")])
+        closing = make_leaf(token.RPAR, ")")
+        assert line.has_magic_trailing_comma(closing) is False
+
+    def test_returns_true_for_rbrace_with_trailing_comma(self) -> None:
+        # lines 349-350: closing is RBRACE and last leaf is COMMA
+        line = make_line(leaves=[make_leaf(token.NAME, "x"), make_leaf(token.COMMA, ",")])
+        closing = make_leaf(token.RBRACE, "}")
+        assert line.has_magic_trailing_comma(closing) is True
+
+    def test_rsqb_subscript_returns_false(self) -> None:
+        # lines 352-353, 364-366: RSQB in subscript context (trailer parent, one sequence)
+        line, closing = self._make_line_with_parsed_leaves("x[1,]\n", token.RSQB)
+        assert closing.parent.type == syms.trailer  # sanity check
+        assert line.has_magic_trailing_comma(closing) is False
+
+    def test_rsqb_list_literal_returns_true(self) -> None:
+        # line 368: RSQB not in trailer context → True
+        line, closing = self._make_line_with_parsed_leaves("[1, 2,]\n", token.RSQB)
+        assert line.has_magic_trailing_comma(closing) is True
+
+    def test_returns_true_for_import_with_trailing_comma(self) -> None:
+        # lines 370-371: is_import → True
+        line, closing = self._make_line_with_parsed_leaves("from foo import (a, b,)\n", token.RPAR)
+        assert line.is_import is True
+        assert line.has_magic_trailing_comma(closing) is True
+
+    def test_returns_true_for_multi_arg_call(self) -> None:
+        # lines 373-376: RPAR, not import, not one_sequence (multiple args) → True
+        line, closing = self._make_line_with_parsed_leaves("func(a, b,)\n", token.RPAR)
+        assert line.is_import is False
+        assert line.has_magic_trailing_comma(closing) is True
+
+    def test_returns_false_for_one_tuple(self) -> None:
+        # line 378: RPAR, not import, is_one_sequence (one element) → False
+        line, closing = self._make_line_with_parsed_leaves("(a,)\n", token.RPAR)
+        assert line.is_import is False
+        assert line.has_magic_trailing_comma(closing) is False
