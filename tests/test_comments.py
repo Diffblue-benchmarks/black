@@ -542,6 +542,94 @@ def test_get_compound_statement_header_no_semicolons(mode: Mode) -> None:
     assert result == []
 
 
+def test_get_compound_statement_header_parent_is_none() -> None:
+    # body_node has no parent → compound_stmt is None → return []  (lines 616-618)
+    semi = Leaf(token.SEMI, ";")
+    name1 = Leaf(token.NAME, "a")
+    name2 = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n")
+    # body_node is also simple_stmt_parent, has SEMI → _should_keep returns True
+    stmt = Node(syms.simple_stmt, [name1, semi, name2, newline])
+    # stmt.parent is None (no parent set)
+    result = _get_compound_statement_header(stmt, stmt)
+    assert result == []
+
+
+def test_get_compound_statement_header_parent_not_compound() -> None:
+    # compound_stmt.type not in _COMPOUND_STATEMENTS → return []  (lines 616-618)
+    semi = Leaf(token.SEMI, ";")
+    name1 = Leaf(token.NAME, "a")
+    name2 = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n")
+    stmt = Node(syms.simple_stmt, [name1, semi, name2, newline])
+    # wrap in another simple_stmt (not a compound statement)
+    Node(syms.simple_stmt, [stmt])
+    result = _get_compound_statement_header(stmt, stmt)
+    assert result == []
+
+
+def test_get_compound_statement_header_leaf_header_nodes() -> None:
+    # Collect Leaf header nodes from an if_stmt  (lines 621-627, 630)
+    if_kw = Leaf(token.NAME, "if")
+    cond = Leaf(token.NAME, "x")
+    colon = Leaf(token.COLON, ":")
+    semi = Leaf(token.SEMI, ";")
+    name1 = Leaf(token.NAME, "a")
+    name2 = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n")
+    body = Node(syms.simple_stmt, [name1, semi, name2, newline])
+    # Build if_stmt: [if, x, :, body]
+    Node(syms.if_stmt, [if_kw, cond, colon, body])
+    result = _get_compound_statement_header(body, body)
+    assert if_kw in result
+    assert cond in result
+    assert colon in result
+    assert body not in result
+
+
+def test_get_compound_statement_header_node_children() -> None:
+    # Node children before body_node → extended via child.leaves()  (lines 628-630)
+    if_kw = Leaf(token.NAME, "if")
+    cond_l = Leaf(token.NAME, "x")
+    op = Leaf(token.EQEQUAL, "==")
+    cond_r = Leaf(token.NAME, "y")
+    # cond is a Node (non-Leaf child)
+    cond_node = Node(syms.comparison, [cond_l, op, cond_r])
+    colon = Leaf(token.COLON, ":")
+    semi = Leaf(token.SEMI, ";")
+    name1 = Leaf(token.NAME, "a")
+    name2 = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n")
+    body = Node(syms.simple_stmt, [name1, semi, name2, newline])
+    Node(syms.if_stmt, [if_kw, cond_node, colon, body])
+    result = _get_compound_statement_header(body, body)
+    # cond_node's leaves should be included via child.leaves()
+    assert cond_l in result
+    assert op in result
+    assert cond_r in result
+    assert if_kw in result
+
+
+def test_get_compound_statement_header_skips_newline_indent() -> None:
+    # Leaf children of type NEWLINE/INDENT are skipped  (lines 625-627)
+    if_kw = Leaf(token.NAME, "if")
+    cond = Leaf(token.NAME, "x")
+    skipped_nl = Leaf(token.NEWLINE, "\n")  # should be skipped
+    skipped_indent = Leaf(token.INDENT, "    ")  # should be skipped
+    colon = Leaf(token.COLON, ":")
+    semi = Leaf(token.SEMI, ";")
+    name1 = Leaf(token.NAME, "a")
+    name2 = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n")
+    body = Node(syms.simple_stmt, [name1, semi, name2, newline])
+    # Insert skipped_nl and skipped_indent before body in the compound_stmt
+    Node(syms.if_stmt, [if_kw, cond, colon, skipped_nl, skipped_indent, body])
+    result = _get_compound_statement_header(body, body)
+    assert skipped_nl not in result
+    assert skipped_indent not in result
+    assert if_kw in result
+
+
 # ---------------------------------------------------------------------------
 # _generate_ignored_nodes_from_fmt_skip
 # ---------------------------------------------------------------------------
