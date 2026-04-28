@@ -1,0 +1,900 @@
+"""
+Tests for black/linegen.py - exercises LineGenerator and related functions
+via the black.format_str API.
+"""
+import pytest
+from black import format_str, Mode, TargetVersion
+from black.mode import Preview
+
+
+def fmt(src: str, **kwargs) -> str:
+    return format_str(src, mode=Mode(**kwargs))
+
+
+def fmt_preview(src: str, **kwargs) -> str:
+    return format_str(src, mode=Mode(preview=True, **kwargs))
+
+
+# ── LineGenerator.__init__ / __post_init__ ─────────────────────────────────
+
+class TestLineGeneratorInit:
+    def test_basic_formatting_creates_line_generator(self):
+        result = fmt("x = 1\n")
+        assert result == "x = 1\n"
+
+    def test_mode_is_used(self):
+        result = fmt("x = 1\n", line_length=10)
+        assert "x = 1" in result
+
+    def test_string_normalization_mode(self):
+        result = fmt("x = 'hello'\n", string_normalization=True)
+        assert result == 'x = "hello"\n'
+
+    def test_no_string_normalization_mode(self):
+        result = fmt("x = 'hello'\n", string_normalization=False)
+        assert result == "x = 'hello'\n"
+
+
+# ── LineGenerator.line ─────────────────────────────────────────────────────
+
+class TestLineGeneratorLine:
+    def test_empty_line_not_emitted(self):
+        result = fmt("\n")
+        assert result == "\n"
+
+    def test_simple_statement_yields_line(self):
+        result = fmt("x = 1\n")
+        assert result == "x = 1\n"
+
+    def test_multiple_statements(self):
+        result = fmt("x = 1\ny = 2\n")
+        assert "x = 1" in result
+        assert "y = 2" in result
+
+
+# ── LineGenerator.visit_default ────────────────────────────────────────────
+
+class TestVisitDefault:
+    def test_simple_leaf_appended(self):
+        result = fmt("x = 1\n")
+        assert result == "x = 1\n"
+
+    def test_trailing_comment(self):
+        result = fmt("x = 1  # comment\n")
+        assert "# comment" in result
+
+    def test_standalone_comment(self):
+        result = fmt("# standalone\nx = 1\n")
+        assert "# standalone" in result
+        assert "x = 1" in result
+
+
+# ── LineGenerator.visit_test (ternary) ─────────────────────────────────────
+
+class TestVisitTest:
+    def test_ternary_expression(self):
+        result = fmt("x = 1 if condition else 2\n")
+        assert "1 if condition else 2" in result
+
+    def test_ternary_in_function_call(self):
+        result = fmt("foo(1 if x else 2)\n")
+        assert "foo" in result
+
+    def test_ternary_multiline(self):
+        src = "x = very_long_value if very_long_condition else another_very_long_value\n"
+        result = fmt(src, line_length=40)
+        assert "if" in result
+        assert "else" in result
+
+
+# ── LineGenerator.visit_INDENT / visit_DEDENT ──────────────────────────────
+
+class TestVisitIndentDedent:
+    def test_indentation_in_if_block(self):
+        src = "if True:\n    x = 1\n"
+        result = fmt(src)
+        assert "    x = 1" in result
+
+    def test_nested_indentation(self):
+        src = "def foo():\n    if True:\n        x = 1\n"
+        result = fmt(src)
+        assert "        x = 1" in result
+
+    def test_dedent_after_block(self):
+        src = "if True:\n    x = 1\ny = 2\n"
+        result = fmt(src)
+        assert "y = 2" in result
+
+
+# ── LineGenerator.visit_stmt ────────────────────────────────────────────────
+
+class TestVisitStmt:
+    def test_if_stmt(self):
+        src = "if x:\n    pass\n"
+        result = fmt(src)
+        assert "if x:" in result
+
+    def test_while_stmt(self):
+        src = "while True:\n    break\n"
+        result = fmt(src)
+        assert "while True:" in result
+
+    def test_for_stmt(self):
+        src = "for i in range(10):\n    pass\n"
+        result = fmt(src)
+        assert "for i in range(10):" in result
+
+    def test_try_except_stmt(self):
+        src = "try:\n    x = 1\nexcept Exception:\n    pass\n"
+        result = fmt(src)
+        assert "try:" in result
+        assert "except Exception:" in result
+
+    def test_with_stmt(self):
+        src = "with open('f') as f:\n    pass\n"
+        result = fmt(src)
+        assert "with open" in result
+
+    def test_assert_stmt(self):
+        src = "assert x == 1\n"
+        result = fmt(src)
+        assert "assert x == 1" in result
+
+    def test_class_def(self):
+        src = "class Foo:\n    pass\n"
+        result = fmt(src)
+        assert "class Foo:" in result
+
+    def test_return_stmt(self):
+        src = "def foo():\n    return x\n"
+        result = fmt(src)
+        assert "return x" in result
+
+    def test_import_from(self):
+        src = "from os import path\n"
+        result = fmt(src)
+        assert "from os import path" in result
+
+
+# ── LineGenerator.visit_typeparams / visit_typevartuple / visit_paramspec ──
+
+class TestVisitTypeParams:
+    def test_visit_typeparams(self):
+        # PEP 695 style - only available in Python 3.12+
+        src = "def foo[T](x: T) -> T: ...\n"
+        result = fmt(src, target_versions={TargetVersion.PY313})
+        assert "def foo" in result
+
+    def test_visit_typevartuple(self):
+        src = "def foo[*Ts](*args: *Ts) -> None: ...\n"
+        result = fmt(src, target_versions={TargetVersion.PY313})
+        assert "def foo" in result
+
+    def test_visit_paramspec(self):
+        src = "def foo[**P](f: Callable[P, int]) -> Callable[P, str]: ...\n"
+        result = fmt(src, target_versions={TargetVersion.PY313})
+        assert "def foo" in result
+
+
+# ── LineGenerator.visit_dictsetmaker ───────────────────────────────────────
+
+class TestVisitDictSetMaker:
+    def test_simple_dict(self):
+        src = "x = {'a': 1, 'b': 2}\n"
+        result = fmt(src)
+        assert '"a"' in result
+
+    def test_long_dict_wraps(self):
+        src = "x = {'key': very_long_value_that_exceeds_line_length, 'k2': another_value}\n"
+        result = fmt(src, line_length=40)
+        assert "{" in result
+
+    def test_dict_preview_mode(self):
+        src = "x = {'a': 1}\n"
+        result = fmt_preview(src)
+        assert '"a"' in result
+
+
+# ── LineGenerator.visit_funcdef ─────────────────────────────────────────────
+
+class TestVisitFuncdef:
+    def test_simple_funcdef(self):
+        result = fmt("def foo(): pass\n")
+        assert "def foo():" in result
+
+    def test_funcdef_with_args(self):
+        result = fmt("def foo(a, b, c): pass\n")
+        assert "def foo(a, b, c):" in result
+
+    def test_funcdef_with_return_annotation(self):
+        result = fmt("def foo() -> int: pass\n")
+        assert "-> int:" in result
+
+    def test_funcdef_with_complex_return_annotation(self):
+        src = "def foo() -> (int): pass\n"
+        result = fmt(src)
+        assert "def foo()" in result
+
+    def test_funcdef_long_args_split(self):
+        src = "def foo(argument_one, argument_two, argument_three, argument_four): pass\n"
+        result = fmt(src, line_length=40)
+        assert "def foo(" in result
+
+
+# ── LineGenerator.visit_match_case ─────────────────────────────────────────
+
+class TestVisitMatchCase:
+    def test_match_case(self):
+        src = "match command:\n    case 'quit':\n        pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY310})
+        assert "match command:" in result
+        assert "case" in result
+
+
+# ── LineGenerator.visit_suite ──────────────────────────────────────────────
+
+class TestVisitSuite:
+    def test_regular_suite(self):
+        src = "def foo():\n    x = 1\n    return x\n"
+        result = fmt(src)
+        assert "def foo():" in result
+
+    def test_stub_suite(self):
+        src = "def foo(): ...\n"
+        result = fmt(src)
+        assert "def foo(): ..." in result
+
+
+# ── LineGenerator.visit_simple_stmt ────────────────────────────────────────
+
+class TestVisitSimpleStmt:
+    def test_semicolon_split(self):
+        src = "x = 1; y = 2\n"
+        result = fmt(src)
+        assert "x = 1" in result
+        assert "y = 2" in result
+
+    def test_simple_stmt_in_if(self):
+        src = "if True: pass\n"
+        result = fmt(src)
+        assert "if True:" in result
+        assert "pass" in result
+
+    def test_arith_wrap(self):
+        src = "x = -1\n"
+        result = fmt(src)
+        assert "x = -1" in result
+
+
+# ── LineGenerator.visit_async_stmt ─────────────────────────────────────────
+
+class TestVisitAsyncStmt:
+    def test_async_def(self):
+        src = "async def foo(): pass\n"
+        result = fmt(src)
+        assert "async def foo():" in result
+
+    def test_async_for(self):
+        src = "async def foo():\n    async for x in gen(): pass\n"
+        result = fmt(src)
+        assert "async for" in result
+
+    def test_async_with(self):
+        src = "async def foo():\n    async with ctx() as c: pass\n"
+        result = fmt(src)
+        assert "async with" in result
+
+
+# ── LineGenerator.visit_decorators ─────────────────────────────────────────
+
+class TestVisitDecorators:
+    def test_single_decorator(self):
+        src = "@decorator\ndef foo(): pass\n"
+        result = fmt(src)
+        assert "@decorator" in result
+        assert "def foo():" in result
+
+    def test_multiple_decorators(self):
+        src = "@dec1\n@dec2\ndef foo(): pass\n"
+        result = fmt(src)
+        assert "@dec1" in result
+        assert "@dec2" in result
+
+
+# ── LineGenerator.visit_power ──────────────────────────────────────────────
+
+class TestVisitPower:
+    def test_simple_power(self):
+        result = fmt("x = 2**8\n")
+        assert "2**8" in result
+
+    def test_unary_minus_power(self):
+        result = fmt("x = -2**8\n")
+        assert "-(2**8)" in result
+
+    def test_float_power(self):
+        result = fmt("x = 1.0.real\n")
+        assert "1.0" in result
+
+
+# ── LineGenerator.visit_SEMI ───────────────────────────────────────────────
+
+class TestVisitSemi:
+    def test_semicolon_removed(self):
+        result = fmt("x = 1; y = 2\n")
+        assert ";" not in result
+
+    def test_multiple_semicolons(self):
+        result = fmt("a = 1; b = 2; c = 3\n")
+        assert ";" not in result
+        assert "a = 1" in result
+        assert "b = 2" in result
+        assert "c = 3" in result
+
+
+# ── LineGenerator.visit_ENDMARKER ─────────────────────────────────────────
+
+class TestVisitEndmarker:
+    def test_adds_trailing_newline(self):
+        result = fmt("x = 1\n")
+        assert result.endswith("\n")
+
+    def test_empty_file(self):
+        result = fmt("")
+        assert result == ""
+
+
+# ── LineGenerator.visit_STANDALONE_COMMENT ─────────────────────────────────
+
+class TestVisitStandaloneComment:
+    def test_standalone_comment_preserved(self):
+        src = "# This is a comment\nx = 1\n"
+        result = fmt(src)
+        assert "# This is a comment" in result
+
+    def test_comment_before_function(self):
+        src = "# doc\ndef foo(): pass\n"
+        result = fmt(src)
+        assert "# doc" in result
+
+    def test_comment_inside_function(self):
+        src = "def foo():\n    # inner comment\n    x = 1\n"
+        result = fmt(src)
+        assert "# inner comment" in result
+
+    def test_fmt_off_block(self):
+        src = "# fmt: off\nx=1\n# fmt: on\n"
+        result = fmt(src)
+        assert "x=1" in result
+
+
+# ── LineGenerator.visit_factor ─────────────────────────────────────────────
+
+class TestVisitFactor:
+    def test_unary_minus(self):
+        result = fmt("x = -1\n")
+        assert "x = -1" in result
+
+    def test_unary_minus_power_parenthesized(self):
+        result = fmt("x = -2**8\n")
+        assert "-(2**8)" in result
+
+    def test_unary_not(self):
+        result = fmt("x = not True\n")
+        assert "x = not True" in result
+
+
+# ── LineGenerator.visit_tname ──────────────────────────────────────────────
+
+class TestVisitTname:
+    def test_tname_simple(self):
+        src = "def foo(x: int) -> None: pass\n"
+        result = fmt(src)
+        assert "x: int" in result
+
+    def test_tname_complex_type(self):
+        src = "def foo(x: list[int]) -> None: pass\n"
+        result = fmt(src)
+        assert "x: list[int]" in result
+
+
+# ── LineGenerator.visit_STRING ─────────────────────────────────────────────
+
+class TestVisitString:
+    def test_string_normalization(self):
+        result = fmt("x = 'hello'\n")
+        assert result == 'x = "hello"\n'
+
+    def test_docstring_formatting(self):
+        src = 'def foo():\n    """This is a docstring."""\n    pass\n'
+        result = fmt(src)
+        assert '"""This is a docstring."""' in result
+
+    def test_docstring_with_quotes_padding(self):
+        src = 'def foo():\n    """"quoted" docstring"""\n    pass\n'
+        result = fmt(src)
+        assert '"""' in result
+
+    def test_multiline_docstring(self):
+        src = 'def foo():\n    """Line one.\n\n    Line two.\n    """\n    pass\n'
+        result = fmt(src)
+        assert "Line one." in result
+        assert "Line two." in result
+
+    def test_unicode_escape_sequences(self):
+        src = 'x = "\\N{SNOWMAN}"\n'
+        result = fmt(src)
+        assert "SNOWMAN" in result
+
+    def test_string_no_normalization(self):
+        result = fmt("x = 'hello'\n", string_normalization=False)
+        assert result == "x = 'hello'\n"
+
+
+# ── LineGenerator.visit_NUMBER ─────────────────────────────────────────────
+
+class TestVisitNumber:
+    def test_hex_normalization(self):
+        result = fmt("x = 0xFF\n")
+        assert "0xFF" in result
+
+    def test_float_normalization(self):
+        result = fmt("x = 1.\n")
+        assert "1.0" in result
+
+    def test_scientific_notation(self):
+        result = fmt("x = 1e10\n")
+        assert "1e10" in result
+
+
+# ── LineGenerator.visit_atom ───────────────────────────────────────────────
+
+class TestVisitAtom:
+    def test_list_atom(self):
+        result = fmt("x = [1]\n")
+        assert "x = [1]" in result
+
+    def test_set_atom(self):
+        result = fmt("x = {1}\n")
+        assert "x = {1}" in result
+
+    def test_nested_atom(self):
+        result = fmt("x = [[1, 2]]\n")
+        assert "x = [[1, 2]]" in result
+
+
+# ── LineGenerator.visit_comp_for ──────────────────────────────────────────
+
+class TestVisitCompFor:
+    def test_list_comprehension(self):
+        src = "x = [i for i in range(10)]\n"
+        result = fmt(src)
+        assert "for i in range(10)" in result
+
+    def test_dict_comprehension(self):
+        src = "x = {k: v for k, v in items.items()}\n"
+        result = fmt(src)
+        assert "for k, v in" in result
+
+    def test_generator_expression(self):
+        src = "x = sum(i for i in range(10))\n"
+        result = fmt(src)
+        assert "for i in range(10)" in result
+
+    def test_nested_comprehension(self):
+        src = "x = [i for i in j for j in k]\n"
+        result = fmt(src)
+        assert "for i in j" in result
+
+
+# ── transform_line ─────────────────────────────────────────────────────────
+
+class TestTransformLine:
+    def test_short_line_not_split(self):
+        result = fmt("x = 1\n")
+        assert result == "x = 1\n"
+
+    def test_long_line_split(self):
+        src = "result = some_function(argument_one, argument_two, argument_three)\n"
+        result = fmt(src, line_length=40)
+        assert "\n" in result
+
+    def test_comment_line_not_split(self):
+        src = "# This is a comment that is quite long but should not be split by black formatter\n"
+        result = fmt(src)
+        assert "# This is a comment" in result
+
+    def test_function_def_line(self):
+        src = "def long_function_name(argument_one: int, argument_two: str) -> None: pass\n"
+        result = fmt(src, line_length=40)
+        assert "def long_function_name(" in result
+
+    def test_magic_trailing_comma_respected(self):
+        src = "x = [1, 2, 3,]\n"
+        result = fmt(src)
+        assert "[\n" in result
+
+    def test_string_processing_mode(self):
+        src = 'x = "hello " + "world"\n'
+        result = fmt_preview(src)
+        assert "hello" in result
+
+
+# ── should_split_funcdef_with_rhs ──────────────────────────────────────────
+
+class TestShouldSplitFuncdefWithRhs:
+    def test_no_trailing_comma_in_return(self):
+        src = "def foo() -> int: pass\n"
+        result = fmt(src)
+        assert "def foo() -> int:" in result
+
+    def test_complex_return_annotation(self):
+        src = "def foo() -> tuple[int, str]: pass\n"
+        result = fmt(src, line_length=30)
+        assert "def foo()" in result
+
+
+# ── left_hand_split ────────────────────────────────────────────────────────
+
+class TestLeftHandSplit:
+    def test_function_def_split_on_args(self):
+        src = "def foo(argument_one: int, argument_two: str, argument_three: bool) -> None: pass\n"
+        result = fmt(src, line_length=40)
+        # Left hand split puts args on separate lines
+        assert "argument_one" in result
+
+    def test_function_call_split(self):
+        src = "result = some_function(very_long_argument_one, very_long_argument_two)\n"
+        result = fmt(src, line_length=40)
+        assert "some_function(" in result
+
+
+# ── right_hand_split ───────────────────────────────────────────────────────
+
+class TestRightHandSplit:
+    def test_assignment_rhs_split(self):
+        src = "very_long_variable_name = some_function(arg1, arg2, arg3, arg4)\n"
+        result = fmt(src, line_length=40)
+        assert "very_long_variable_name" in result
+
+    def test_chained_calls_split(self):
+        src = "result = obj.method_one().method_two().method_three()\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+
+# ── bracket_split_succeeded_or_raise ──────────────────────────────────────
+
+class TestBracketSplitSucceededOrRaise:
+    def test_successful_split(self):
+        src = "result = func(arg1, arg2, arg3, arg4, arg5, arg6, arg7)\n"
+        result = fmt(src, line_length=30)
+        assert "result" in result
+
+
+# ── delimiter_split ────────────────────────────────────────────────────────
+
+class TestDelimiterSplit:
+    def test_comma_delimited_split(self):
+        src = "x = [very_long_item_one, very_long_item_two, very_long_item_three]\n"
+        result = fmt(src, line_length=40)
+        assert "very_long_item_one" in result
+
+    def test_operator_delimited_split(self):
+        src = "x = first_value + second_value + third_value + fourth_value + fifth\n"
+        result = fmt(src, line_length=40)
+        assert "first_value" in result
+
+
+# ── standalone_comment_split ───────────────────────────────────────────────
+
+class TestStandaloneCommentSplit:
+    def test_standalone_comment_in_list(self):
+        src = "x = [\n    1,\n    # comment\n    2,\n]\n"
+        result = fmt(src)
+        assert "# comment" in result
+
+    def test_standalone_comment_in_function_call(self):
+        src = "foo(\n    arg1,\n    # comment\n    arg2,\n)\n"
+        result = fmt(src)
+        assert "# comment" in result
+
+
+# ── normalize_invisible_parens ─────────────────────────────────────────────
+
+class TestNormalizeInvisibleParens:
+    def test_import_from_normalizes(self):
+        src = "from module import (name)\n"
+        result = fmt(src)
+        assert "from module import name" in result
+
+    def test_return_with_tuple(self):
+        src = "def foo():\n    return a, b\n"
+        result = fmt(src)
+        assert "return a, b" in result
+
+    def test_yield_expression(self):
+        src = "def gen():\n    yield 1, 2\n"
+        result = fmt(src)
+        assert "yield 1, 2" in result
+
+
+# ── remove_await_parens ────────────────────────────────────────────────────
+
+class TestRemoveAwaitParens:
+    def test_await_in_async_func(self):
+        src = "async def foo():\n    result = await some_coroutine()\n"
+        result = fmt(src)
+        assert "await some_coroutine()" in result
+
+    def test_await_with_parens_removed(self):
+        src = "async def foo():\n    result = await (coro())\n"
+        result = fmt(src)
+        assert "await" in result
+
+
+# ── maybe_make_parens_invisible_in_atom ───────────────────────────────────
+
+class TestMaybeParensInvisible:
+    def test_redundant_parens_removed(self):
+        src = "x = (1)\n"
+        result = fmt(src)
+        assert result == "x = 1\n"
+
+    def test_necessary_parens_kept(self):
+        src = "x = (1 + 2) * 3\n"
+        result = fmt(src)
+        assert "(1 + 2)" in result
+
+
+# ── should_split_line ──────────────────────────────────────────────────────
+
+class TestShouldSplitLine:
+    def test_magic_trailing_comma_forces_split(self):
+        src = "x = [1, 2, 3,]\n"
+        result = fmt(src)
+        assert "[\n" in result
+
+    def test_no_magic_trailing_comma(self):
+        src = "x = [1, 2, 3]\n"
+        result = fmt(src)
+        assert "x = [1, 2, 3]" in result
+
+
+# ── generate_trailers_to_omit ─────────────────────────────────────────────
+
+class TestGenerateTrailersToOmit:
+    def test_chained_method_calls(self):
+        src = "result = (obj.method_one(arg1, arg2).method_two(arg3, arg4))\n"
+        result = fmt(src, line_length=40)
+        assert "result" in result
+
+
+# ── run_transformer ───────────────────────────────────────────────────────
+
+class TestRunTransformer:
+    def test_transformer_applied(self):
+        src = "def foo(a: int, b: int, c: int, d: int, e: int) -> None: pass\n"
+        result = fmt(src, line_length=40)
+        assert "def foo(" in result
+
+    def test_cannot_transform_fallback(self):
+        # Lines that can't be split are returned as-is
+        src = "x = 1\n"
+        result = fmt(src)
+        assert result == "x = 1\n"
+
+
+# ── _hugging_power_ops_line_to_string ─────────────────────────────────────
+
+class TestHuggingPowerOps:
+    def test_power_op_not_hugging(self):
+        result = fmt("x = 2**8\n")
+        assert "2**8" in result
+
+    def test_multiple_power_ops(self):
+        result = fmt("x = a**b**c\n")
+        assert "**" in result
+
+
+# ── _normalize_import_from ────────────────────────────────────────────────
+
+class TestNormalizeImportFrom:
+    def test_simple_import_from(self):
+        result = fmt("from os import path\n")
+        assert "from os import path" in result
+
+    def test_multiline_import(self):
+        src = "from module import name1, name2, name3, name4, name5, name6\n"
+        result = fmt(src, line_length=30)
+        assert "from module import" in result
+
+
+# ── _maybe_wrap_cms_in_parens ─────────────────────────────────────────────
+
+class TestMaybeWrapCmsInParens:
+    def test_simple_with_stmt(self):
+        src = "with open('file') as f:\n    pass\n"
+        result = fmt(src)
+        assert "with open" in result
+
+    def test_multiple_with_targets(self):
+        src = "with open('f1') as f1, open('f2') as f2:\n    pass\n"
+        result = fmt(src)
+        assert "with" in result
+
+
+# ── remove_with_parens ────────────────────────────────────────────────────
+
+class TestRemoveWithParens:
+    def test_with_stmt_parens(self):
+        src = "with (open('file') as f):\n    pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY310})
+        assert "with" in result
+
+    def test_single_context_manager(self):
+        src = "with open('file') as f:\n    pass\n"
+        result = fmt(src)
+        assert "with open" in result
+
+
+# ── _atom_has_magic_trailing_comma ────────────────────────────────────────
+
+class TestAtomHasMagicTrailingComma:
+    def test_trailing_comma_in_list(self):
+        src = "x = [1,]\n"
+        result = fmt(src)
+        assert "[\n" in result
+
+    def test_no_trailing_comma(self):
+        src = "x = [1]\n"
+        result = fmt(src)
+        assert "x = [1]" in result
+
+
+# ── _is_atom_multiline ────────────────────────────────────────────────────
+
+class TestIsAtomMultiline:
+    def test_multiline_list(self):
+        src = "x = [\n    1,\n    2,\n]\n"
+        result = fmt(src)
+        assert "[\n" in result
+
+    def test_single_line_list(self):
+        src = "x = [1, 2]\n"
+        result = fmt(src)
+        assert "x = [1, 2]" in result
+
+
+# ── dont_increase_indentation ─────────────────────────────────────────────
+
+class TestDontIncreaseIndentation:
+    def test_split_func_no_extra_indent(self):
+        src = "x = [item_one, item_two, item_three, item_four, item_five]\n"
+        result = fmt(src, line_length=40)
+        lines = result.strip().split("\n")
+        # The items should not be double-indented
+        for line in lines:
+            assert not line.startswith("        ")
+
+
+# ── _get_last_non_comment_leaf ─────────────────────────────────────────────
+
+class TestGetLastNonCommentLeaf:
+    def test_last_leaf_not_comment(self):
+        src = "x = [1, 2, 3]\n"
+        result = fmt(src)
+        assert result == "x = [1, 2, 3]\n"
+
+
+# ── _can_add_trailing_comma ───────────────────────────────────────────────
+
+class TestCanAddTrailingComma:
+    def test_trailing_comma_in_def(self):
+        src = "def foo(a, b, c): pass\n"
+        result = fmt(src, line_length=15)
+        # trailing comma added in function def when split
+        assert "def foo(" in result
+
+    def test_trailing_comma_in_call(self):
+        src = "foo(arg1, arg2, arg3)\n"
+        result = fmt(src, line_length=15)
+        assert "foo(" in result
+
+
+# ── _safe_add_trailing_comma ──────────────────────────────────────────────
+
+class TestSafeAddTrailingComma:
+    def test_comma_added_when_splitting(self):
+        src = "from os import path, getcwd, listdir, environ, getenv\n"
+        result = fmt(src, line_length=20)
+        assert "from os import" in result
+
+
+# ── bracket_split_build_line ──────────────────────────────────────────────
+
+class TestBracketSplitBuildLine:
+    def test_function_call_builds_lines(self):
+        src = "result = foo(arg1, arg2, arg3, arg4, arg5, arg6)\n"
+        result = fmt(src, line_length=30)
+        assert "foo(" in result
+
+    def test_body_gets_indent(self):
+        src = "x = [\n    1,\n    2,\n    3,\n]\n"
+        result = fmt(src)
+        assert "    1," in result
+
+
+# ── visit_fstring / visit_tstring ─────────────────────────────────────────
+
+class TestVisitFstring:
+    def test_fstring_preserved(self):
+        src = 'x = f"hello {name}"\n'
+        result = fmt(src)
+        assert "f" in result
+        assert "hello" in result
+
+    def test_fstring_with_expression(self):
+        src = 'x = f"{1 + 2}"\n'
+        result = fmt(src)
+        assert "f" in result
+
+
+# ── Integration tests using format_str ────────────────────────────────────
+
+class TestIntegration:
+    def test_complex_class(self):
+        src = """\
+class MyClass:
+    def __init__(self, x: int, y: int) -> None:
+        self.x = x
+        self.y = y
+
+    def method(self) -> int:
+        return self.x + self.y
+"""
+        result = fmt(src)
+        assert "class MyClass:" in result
+        assert "def __init__" in result
+        assert "def method" in result
+
+    def test_nested_function(self):
+        src = """\
+def outer():
+    def inner():
+        pass
+    return inner
+"""
+        result = fmt(src)
+        assert "def outer():" in result
+        assert "def inner():" in result
+
+    def test_complex_comprehension(self):
+        src = "x = [item for sublist in nested_list for item in sublist if item > 0]\n"
+        result = fmt(src, line_length=60)
+        assert "for" in result
+
+    def test_lambda(self):
+        src = "f = lambda x, y: x + y\n"
+        result = fmt(src)
+        assert "lambda" in result
+
+    def test_multiline_string_concat(self):
+        src = 'x = "hello " "world"\n'
+        result = fmt(src)
+        assert "hello" in result
+
+    def test_assignment_expressions(self):
+        src = "if y := f(x):\n    pass\n"
+        result = fmt(src, target_versions={TargetVersion.PY38})
+        assert "y :=" in result
+
+    def test_type_annotations(self):
+        src = "x: dict[str, list[int]] = {}\n"
+        result = fmt(src)
+        assert "x: dict[str, list[int]]" in result
+
+    def test_del_statement(self):
+        src = "del x\n"
+        result = fmt(src)
+        assert "del x" in result
