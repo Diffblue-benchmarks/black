@@ -8,6 +8,7 @@ from black.linegen import LineGenerator
 from black.mode import Mode
 from black.rusty import Err, Ok
 from black.trans import (
+    BaseStringSplitter,
     CannotTransform,
     CustomSplit,
     CustomSplitMapMixin,
@@ -1961,3 +1962,97 @@ class TestStringSplitterDoSplitterMatch:
         result = splitter.do_splitter_match(line)
         assert isinstance(result, Err)
         assert "does not end" in str(result.err()).lower()
+
+
+class TestPreferParenWrapMatch:
+    """Tests for BaseStringSplitter._prefer_paren_wrap_match static method."""
+
+    def test_prefer_paren_wrap_match_non_string_first_leaf_returns_none(self) -> None:
+        # LL[0] is not a STRING token → should return None immediately
+        name_leaf = Leaf(token.NAME, "x")
+        assert BaseStringSplitter._prefer_paren_wrap_match([name_leaf]) is None
+
+    def test_prefer_paren_wrap_match_number_first_leaf_returns_none(self) -> None:
+        # LL[0] is a NUMBER token → should return None immediately
+        num_leaf = Leaf(token.NUMBER, "42")
+        assert BaseStringSplitter._prefer_paren_wrap_match([num_leaf]) is None
+
+    def test_prefer_paren_wrap_match_string_alone_in_listmaker_returns_zero(
+        self,
+    ) -> None:
+        # String is the only child in a listmaker node (no prev/next siblings)
+        string_leaf = Leaf(token.STRING, '"hello"')
+        Node(syms.listmaker, [string_leaf])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_string_first_in_listmaker_comma_next(
+        self,
+    ) -> None:
+        # String followed by comma in listmaker → no prev, next is COMMA
+        string_leaf = Leaf(token.STRING, '"hello"')
+        comma = Leaf(token.COMMA, ",")
+        other = Leaf(token.STRING, '"world"')
+        Node(syms.listmaker, [string_leaf, comma, other])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_string_between_commas_in_listmaker_returns_zero(
+        self,
+    ) -> None:
+        # String with commas on both sides in listmaker → return 0
+        comma1 = Leaf(token.COMMA, ",")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        comma2 = Leaf(token.COMMA, ",")
+        other = Leaf(token.STRING, '"world"')
+        Node(syms.listmaker, [other, comma1, string_leaf, comma2])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_string_in_dictsetmaker_returns_zero(
+        self,
+    ) -> None:
+        # String alone in dictsetmaker → return 0
+        string_leaf = Leaf(token.STRING, '"key"')
+        Node(syms.dictsetmaker, [string_leaf])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_string_in_testlist_gexp_returns_zero(
+        self,
+    ) -> None:
+        # String alone in testlist_gexp → return 0
+        string_leaf = Leaf(token.STRING, '"hello"')
+        Node(syms.testlist_gexp, [string_leaf])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_atom_string_in_listmaker_returns_zero(
+        self,
+    ) -> None:
+        # String is in an atom which is the first child of a listmaker (no siblings)
+        string_leaf = Leaf(token.STRING, '"hello"')
+        atom_node = Node(syms.atom, [string_leaf])
+        comma = Leaf(token.COMMA, ",")
+        other = Leaf(token.STRING, '"world"')
+        Node(syms.listmaker, [atom_node, comma, other])
+        # string's parent is atom (in matching via grandparent),
+        # prev/next of string within atom are None → check atom's siblings
+        # atom.next_sibling is comma (COMMA) → satisfies condition → return 0
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) == 0
+
+    def test_prefer_paren_wrap_match_string_no_matching_parent_returns_none(
+        self,
+    ) -> None:
+        # String whose parent is not in matching_nodes and grandparent not in
+        # matching_nodes → should return None
+        string_leaf = Leaf(token.STRING, '"hello"')
+        # atom is not in matching_nodes; no grandparent
+        Node(syms.atom, [string_leaf])
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) is None
+
+    def test_prefer_paren_wrap_match_string_with_non_comma_prev_sibling_returns_none(
+        self,
+    ) -> None:
+        # String in listmaker but preceded by a non-COMMA leaf → return None
+        other = Leaf(token.NAME, "x")
+        plus = Leaf(token.PLUS, "+")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        Node(syms.listmaker, [other, plus, string_leaf])
+        # prev_sibling of string is PLUS (not COMMA) → condition fails → return None
+        assert BaseStringSplitter._prefer_paren_wrap_match([string_leaf]) is None
