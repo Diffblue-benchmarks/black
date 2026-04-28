@@ -807,6 +807,43 @@ class TestCanBeSplit:
         line = make_line(leaves=leaves)
         assert can_be_split(line) is False
 
+    def test_string_opening_bracket_without_closing_returns_false(self) -> None:
+        # Covers line 1348: opening bracket found but last leaf is not a closing bracket
+        leaves = [
+            make_leaf(token.STRING, '"hello"'),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.NAME, "x"),  # last leaf is NAME, not a closing bracket
+        ]
+        line = make_line(leaves=leaves)
+        assert can_be_split(line) is False
+
+    def test_string_dot_dot_increments_dot_count(self) -> None:
+        # Covers line 1352 (dot_count += 1) and lines 1357/1358 (non-closing leaf → return False)
+        leaves = [
+            make_leaf(token.STRING, '"hello"'),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.DOT, "."),  # extra DOT triggers dot_count += 1
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        assert can_be_split(line) is False
+
+    def test_string_double_dot_double_call_returns_false(self) -> None:
+        # Covers line 1361: dot_count > 1 and call_count > 1 → return False
+        leaves = [
+            make_leaf(token.STRING, '"hello"'),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+            make_leaf(token.DOT, "."),
+            make_leaf(token.LPAR, "("),
+            make_leaf(token.RPAR, ")"),
+        ]
+        line = make_line(leaves=leaves)
+        assert can_be_split(line) is False
+
 
 def _make_rhs(head_leaves=None, body_leaves=None, mode=None) -> RHSResult:
     """Helper to build a minimal RHSResult for can_omit_invisible_parens tests."""
