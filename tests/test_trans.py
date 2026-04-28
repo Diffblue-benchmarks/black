@@ -2317,3 +2317,73 @@ class TestGetMaxStringLength:
 
         # Two comments → larger total offset → smaller or equal result
         assert result_two <= result_one
+
+
+class TestBaseStringSplitterValidate:
+    """Tests for BaseStringSplitter._validate covering uncovered lines."""
+
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    @pytest.fixture
+    def short_splitter(self) -> StringSplitter:
+        # A small line_length forces strings to exceed max_string_length
+        return StringSplitter(line_length=20, normalize_strings=True)
+
+    def _string_idx(self, line: object) -> int:
+        """Return the index of the first STRING leaf in a line."""
+        for i, leaf in enumerate(line.leaves):  # type: ignore[attr-defined]
+            if leaf.type == token.STRING:
+                return i
+        raise ValueError("No STRING leaf found")
+
+    def test_validate_short_string_returns_err(self, splitter: StringSplitter) -> None:
+        # String is short enough that it is not responsible for the line being long
+        line = make_line('x = "hello"\n')
+        string_idx = self._string_idx(line)
+        result = splitter._validate(line, string_idx)
+        assert isinstance(result, Err)
+        assert "not what is causing" in str(result.err())
+
+    def test_validate_pointless_string_returns_err(
+        self, short_splitter: StringSplitter
+    ) -> None:
+        # Standalone string statement: parent has no siblings (pointless)
+        line = make_line('"this is a long standalone string value"\n')
+        string_idx = self._string_idx(line)
+        result = short_splitter._validate(line, string_idx)
+        assert isinstance(result, Err)
+        assert "pointless" in str(result.err())
+
+    def test_validate_pragma_comment_returns_err(
+        self, short_splitter: StringSplitter
+    ) -> None:
+        # String followed by a pragma comment should be rejected
+        line = make_line('x = "a very long string value here"\n')
+        string_idx = self._string_idx(line)
+        comment_leaf = Leaf(token.COMMENT, "# type: ignore")
+        line.comments[id(line.leaves[string_idx])] = [comment_leaf]  # type: ignore[attr-defined]
+        result = short_splitter._validate(line, string_idx)
+        assert isinstance(result, Err)
+        assert "pragma" in str(result.err())
+
+    def test_validate_triple_quoted_string_returns_err(
+        self, short_splitter: StringSplitter
+    ) -> None:
+        # Triple-quoted strings cannot be split
+        line = make_line('x = """a very long multiline string that is really long"""\n')
+        string_idx = self._string_idx(line)
+        result = short_splitter._validate(line, string_idx)
+        assert isinstance(result, Err)
+        assert "multiline" in str(result.err())
+
+    def test_validate_valid_long_string_returns_ok(
+        self, short_splitter: StringSplitter
+    ) -> None:
+        # A long string in a normal assignment passes all checks
+        line = make_line('x = "a very long string value here"\n')
+        string_idx = self._string_idx(line)
+        result = short_splitter._validate(line, string_idx)
+        assert isinstance(result, Ok)
+        assert result.ok() is None
