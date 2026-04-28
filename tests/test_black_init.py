@@ -521,6 +521,38 @@ class TestGetFutureImports:
         assert "annotations" in result
         assert "division" in result
 
+    def test_future_import_as_name(self) -> None:
+        # Covers import_as_name branch (lines 1584-1587): from __future__ import x as y
+        src = "from __future__ import annotations as ann\nx = 1\n"
+        node = lib2to3_parse(src)
+        result = get_future_imports(node)
+        # The original name is yielded, not the alias
+        assert "annotations" in result
+
+    def test_future_import_invalid_node_raises_assertion_error(self) -> None:
+        # Covers the else: raise AssertionError branch (line 1593)
+        # Build a fake tree where the import children contain an unexpected node type
+        from unittest.mock import MagicMock
+        from blib2to3.pytree import Leaf, Node
+        from blib2to3.pgen2 import token
+        from black import syms
+
+        # A child node that is not a Leaf, not import_as_name, not import_as_names
+        bad_child = Node(syms.simple_stmt, [Leaf(token.NAME, "x"), Leaf(token.NEWLINE, "\n")])
+        module_name = Leaf(token.NAME, "__future__")
+        import_keyword = Leaf(token.NAME, "from")
+        import_keyword2 = Leaf(token.NAME, "import")
+        import_from_node = Node(
+            syms.import_from, [import_keyword, module_name, import_keyword2, bad_child]
+        )
+        newline = Leaf(token.NEWLINE, "\n")
+        simple_stmt_node = Node(syms.simple_stmt, [import_from_node, newline])
+        root = MagicMock()
+        root.children = [simple_stmt_node]
+
+        with pytest.raises(AssertionError, match="Invalid syntax parsing imports"):
+            get_future_imports(root)
+
 
 class TestDetectTargetVersions:
     def test_simple_code(self) -> None:
