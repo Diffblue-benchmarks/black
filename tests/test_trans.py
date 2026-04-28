@@ -1126,3 +1126,72 @@ class TestStringParenWrapperElseMatch:
         result = StringParenWrapper._else_match(LL)
         assert result == 2
         assert LL[result].type == token.STRING
+
+
+class TestStringParenWrapperReturnMatch:
+    """Tests for StringParenWrapper._return_match covering uncovered lines."""
+
+    def test_return_with_string_returns_index_1(self) -> None:
+        # return "string" -> parent is return_stmt, keyword "return", STRING at idx 1
+        ret_leaf = Leaf(token.NAME, "return")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        return_node = Node(syms.return_stmt, [ret_leaf, string_leaf])
+        LL = [ret_leaf, string_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result == 1
+        assert LL[result].type == token.STRING
+
+    def test_return_with_empty_lpar_then_string_returns_index_2(self) -> None:
+        # return () "string" -> idx is 2 because LL[1] is an empty LPAR
+        ret_leaf = Leaf(token.NAME, "return")
+        empty_lpar = Leaf(token.LPAR, "")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        return_node = Node(syms.return_stmt, [ret_leaf, empty_lpar, string_leaf])
+        LL = [ret_leaf, empty_lpar, string_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result == 2
+        assert LL[result].type == token.STRING
+
+    def test_yield_with_string_returns_index_1(self) -> None:
+        # yield "string" -> parent is yield_expr, keyword "yield", STRING at idx 1
+        yield_leaf = Leaf(token.NAME, "yield")
+        string_leaf = Leaf(token.STRING, '"world"')
+        yield_node = Node(syms.yield_expr, [yield_leaf, string_leaf])
+        LL = [yield_leaf, string_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result == 1
+
+    def test_return_without_string_returns_none(self) -> None:
+        # return x -> LL[1] is a NAME, not STRING -> inner if is False -> returns None
+        ret_leaf = Leaf(token.NAME, "return")
+        name_leaf = Leaf(token.NAME, "x")
+        return_node = Node(syms.return_stmt, [ret_leaf, name_leaf])
+        LL = [ret_leaf, name_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result is None
+
+    def test_wrong_parent_type_returns_none(self) -> None:
+        # leaf not inside return_stmt or yield_expr -> outer if is False -> returns None
+        name_leaf = Leaf(token.NAME, "x")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        atom_node = Node(syms.atom, [name_leaf, string_leaf])
+        LL = [name_leaf, string_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result is None
+
+    def test_wrong_keyword_value_returns_none(self) -> None:
+        # parent is return_stmt but keyword is not "return" or "yield"
+        kw_leaf = Leaf(token.NAME, "pass")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        return_node = Node(syms.return_stmt, [kw_leaf, string_leaf])
+        LL = [kw_leaf, string_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result is None
+
+    def test_return_alone_returns_none(self) -> None:
+        # Only "return" with no other leaves -> is_valid_index(1) is False -> None
+        ret_leaf = Leaf(token.NAME, "return")
+        return_node = Node(syms.return_stmt, [ret_leaf])
+        LL = [ret_leaf]
+        result = StringParenWrapper._return_match(LL)
+        assert result is None
