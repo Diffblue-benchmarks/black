@@ -1289,6 +1289,84 @@ class TestVisitFstring:
         assert "f" in result
 
 
+# ── visit_tstring ──────────────────────────────────────────────────────────
+
+class TestVisitTstring:
+    def test_tstring_preserved(self):
+        # Basic tstring passes through visit_tstring (lines 605, 606, 607, 616)
+        src = 'x = t"hello {name}"\n'
+        result = fmt(src)
+        assert 't"' in result
+        assert "hello" in result
+
+    def test_tstring_with_expression(self):
+        # tstring with a simple replacement field (lines 605, 606, 607, 616)
+        src = 'x = t"{value}"\n'
+        result = fmt(src)
+        assert 't"' in result
+
+    def test_tstring_standalone_comment_branch(self):
+        # If a tstring node has a STANDALONE_COMMENT child (e.g. from normalize_fmt_off),
+        # visit_default is called instead of converting to a string leaf (lines 601-603)
+        from black.nodes import syms, STANDALONE_COMMENT
+        from blib2to3.pytree import Node, Leaf
+        from blib2to3.pgen2 import token as tok
+        from black.linegen import LineGenerator
+
+        standalone_leaf = Leaf(STANDALONE_COMMENT, "# fmt: off", prefix="")
+        tstring_node = Node(
+            syms.tstring,
+            [
+                Leaf(65, 't"'),  # TSTRING_START
+                standalone_leaf,
+                Leaf(67, '"'),  # TSTRING_END
+            ],
+        )
+        # Attach to a parent so node.replace() works
+        _parent = Node(
+            syms.expr_stmt,
+            [Leaf(tok.NAME, "x"), Leaf(tok.EQUAL, "="), tstring_node],
+        )
+        lg = LineGenerator(mode=Mode(), features=set())
+        # Should not raise; STANDALONE_COMMENT branch calls visit_default(node)
+        result = list(lg.visit_tstring(tstring_node))
+        assert isinstance(result, list)
+
+    def test_tstring_backslash_in_replacement_field_branch(self):
+        # When string_leaf.value contains a backslash AND a fstring_replacement_field
+        # child also contains a backslash, visit_default is used (lines 607, 614, 615)
+        from black.nodes import syms, fstring_tstring_to_string
+        from blib2to3.pytree import Node, Leaf
+        from blib2to3.pgen2 import token as tok
+        from black.linegen import LineGenerator
+
+        # Manually build a tstring whose replacement field contains a backslash
+        replacement_child = Node(
+            syms.fstring_replacement_field,
+            [
+                Leaf(26, "{"),  # LBRACE
+                Leaf(tok.NAME, "\\n.join(x)"),  # contains backslash
+                Leaf(27, "}"),  # RBRACE
+            ],
+        )
+        tstring_node = Node(
+            syms.tstring,
+            [
+                Leaf(65, 't"\\'),  # TSTRING_START with backslash
+                replacement_child,
+                Leaf(67, '"'),  # TSTRING_END
+            ],
+        )
+        _parent = Node(
+            syms.expr_stmt,
+            [Leaf(tok.NAME, "x"), Leaf(tok.EQUAL, "="), tstring_node],
+        )
+        lg = LineGenerator(mode=Mode(), features=set())
+        # Should not raise; backslash branch calls visit_default(string_leaf)
+        result = list(lg.visit_tstring(tstring_node))
+        assert isinstance(result, list)
+
+
 # ── Integration tests using format_str ────────────────────────────────────
 
 class TestIntegration:
