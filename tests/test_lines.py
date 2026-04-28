@@ -7,6 +7,7 @@ from black.lines import (
     Line,
     LinesBlock,
     EmptyLineTracker,
+    _DecoratedFuncInfo,
     enumerate_reversed,
     append_leaves,
     is_line_short_enough,
@@ -2299,3 +2300,49 @@ class TestEmptyLineTrackerBlockIsPartOfOverloadGroup:
         )
         line = self._get_if_block_line(tree)
         assert EmptyLineTracker._block_is_part_of_overload_group(line) is False
+
+
+class TestEmptyLineTrackerIsInCurrentGroup:
+    def test_returns_false_when_prev_is_none(self) -> None:
+        # _pyi_previous_decorated_func is None -> return False (lines 692-694)
+        tracker = EmptyLineTracker(mode=make_mode())
+        assert tracker._pyi_previous_decorated_func is None
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert tracker._is_in_current_group(line) is False
+
+    def test_returns_false_when_cur_name_is_none(self) -> None:
+        # prev is not None but cur_name cannot be resolved (line 695, 700)
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker._pyi_previous_decorated_func = _DecoratedFuncInfo(
+            name="foo", depth=0, is_multi=True
+        )
+        # A plain name leaf that is neither a decorator nor a def
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert tracker._is_in_current_group(line) is False
+
+    def test_returns_false_when_names_differ(self) -> None:
+        # prev is not None, cur_name resolves but doesn't match prev.name (line 700)
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker._pyi_previous_decorated_func = _DecoratedFuncInfo(
+            name="foo", depth=0, is_multi=True
+        )
+        # Build a decorator line for function "bar" (name != "foo")
+        tree = lib2to3_parse("@deco\ndef bar(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        decorator_leaves = list(decorated.children[0].leaves())
+        deco_line = make_line(leaves=decorator_leaves)
+        assert tracker._is_in_current_group(deco_line) is False
+
+    def test_returns_true_for_matching_decorator_line(self) -> None:
+        # prev matches name/depth and current_line is a decorator -> True (line 700)
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker._pyi_previous_decorated_func = _DecoratedFuncInfo(
+            name="foo", depth=0, is_multi=True
+        )
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        decorated = find_node(tree, syms.decorated)
+        decorator_leaves = list(decorated.children[0].leaves())
+        deco_line = make_line(leaves=decorator_leaves, depth=0)
+        assert tracker._is_in_current_group(deco_line) is True
