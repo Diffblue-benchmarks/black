@@ -1108,6 +1108,13 @@ class TestEmptyLineTrackerGetFuncdefName:
         # A plain leaf is not a funcdef, so returns None
         assert EmptyLineTracker._get_funcdef_name(leaf) is None
 
+    def test_async_funcdef_name_from_decorated(self) -> None:
+        # async_funcdef is produced inside a decorated node
+        tree = lib2to3_parse("@deco\nasync def foo(): pass\n")
+        async_funcdef = find_node(tree, syms.async_funcdef)
+        assert async_funcdef is not None
+        assert EmptyLineTracker._get_funcdef_name(async_funcdef) == "foo"
+
     def test_non_funcdef_returns_none(self) -> None:
         leaf = make_leaf(token.NAME, "x")
         assert EmptyLineTracker._get_funcdef_name(leaf) is None
