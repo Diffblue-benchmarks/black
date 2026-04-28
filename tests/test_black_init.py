@@ -602,6 +602,37 @@ class TestReformatCode:
         )
         assert report.same_count == 1
 
+    def test_exception_increments_failure_count(self) -> None:
+        # When format_stdin_to_stdout raises, report.failed should be called
+        mode = Mode()
+        report = Report(verbose=False)
+        with patch("black.format_stdin_to_stdout", side_effect=Exception("boom")):
+            reformat_code(
+                content="x = 1\n",
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+        assert report.failure_count == 1
+
+    def test_exception_with_verbose_prints_traceback(self, capsys) -> None:
+        # When report.verbose is True and an exception occurs, traceback is printed
+        mode = Mode()
+        report = Report(verbose=True)
+        with patch("black.format_stdin_to_stdout", side_effect=ValueError("test error")):
+            reformat_code(
+                content="x = 1\n",
+                fast=True,
+                write_back=WriteBack.NO,
+                mode=mode,
+                report=report,
+            )
+        assert report.failure_count == 1
+        captured = capsys.readouterr()
+        # traceback.print_exc writes to stderr
+        assert "ValueError" in captured.err or "test error" in captured.err
+
 
 class TestReformatOne:
     def test_reformats_file(self) -> None:
