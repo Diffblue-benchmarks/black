@@ -3,9 +3,10 @@ Tests for black/linegen.py - exercises LineGenerator and related functions
 via the black.format_str API.
 """
 import pytest
+from unittest.mock import Mock
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma
 from black.lines import Line
 from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
@@ -1313,3 +1314,73 @@ class TestDelimiterSplit:
         )
         result = fmt(src, line_length=40)
         assert "# trailing standalone comment" in result
+
+
+# ── _ensure_trailing_comma ─────────────────────────────────────────────────
+
+class TestEnsureTrailingComma:
+    """Tests for _ensure_trailing_comma covering previously uncovered branches."""
+
+    def _make_original(self, is_import=False, is_def=False):
+        original = Mock()
+        original.is_import = is_import
+        original.is_def = is_def
+        return original
+
+    def _make_opening_bracket(self, value="("):
+        bracket = Mock()
+        bracket.value = value
+        return bracket
+
+    def test_empty_leaves_returns_false(self):
+        # Line 1234: empty leaves list -> False
+        original = self._make_original(is_import=True)
+        result = _ensure_trailing_comma([], original, self._make_opening_bracket())
+        assert result is False
+
+    def test_opening_bracket_not_paren_returns_false(self):
+        # Line 1242: is_def=True but opening bracket is '[' -> False
+        leaf = Leaf(token.NAME, "T")
+        original = self._make_original(is_def=True)
+        result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket("["))
+        assert result is False
+
+    def test_all_leaves_without_parent_returns_true(self):
+        # Lines 1250-1252: no leaf has a parent -> True
+        leaf = Leaf(token.NAME, "x")
+        assert leaf.parent is None
+        original = self._make_original(is_def=True)
+        result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket())
+        assert result is True
+
+    def test_return_annotation_returns_false(self):
+        # Lines 1254-1255: leaf inside return annotation -> False
+        leaf = Leaf(token.NAME, "int")
+        rarrow = Leaf(token.RARROW, "->")
+        parent_node = Node(syms.atom, [leaf])
+        # grandparent's prev_sibling is RARROW, making get_annotation_type return "return"
+        Node(syms.typedargslist, [rarrow, parent_node])
+        original = self._make_original(is_def=True)
+        result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket())
+        assert result is False
+
+    def test_pep604_union_returns_false(self):
+        # Lines 1257-1262: leaf's parent's next_sibling is VBAR -> False
+        leaf = Leaf(token.NAME, "int")
+        vbar = Leaf(token.VBAR, "|")
+        leaf2 = Leaf(token.NAME, "str")
+        parent_node = Node(syms.atom, [leaf])
+        # outer node: [parent_node, |, atom(str)] so parent_node.next_sibling = VBAR
+        Node(syms.expr, [parent_node, vbar, Node(syms.atom, [leaf2])])
+        assert leaf.parent.next_sibling.type == token.VBAR
+        original = self._make_original(is_def=True)
+        result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket())
+        assert result is False
+
+    def test_normal_def_returns_true(self):
+        # Line 1263: leaf with parent, not return annotation, no VBAR sibling -> True
+        leaf = Leaf(token.NAME, "x")
+        Node(syms.atom, [leaf])
+        original = self._make_original(is_def=True)
+        result = _ensure_trailing_comma([leaf], original, self._make_opening_bracket())
+        assert result is True
