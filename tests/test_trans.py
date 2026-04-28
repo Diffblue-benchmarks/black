@@ -802,3 +802,95 @@ class TestStringParenWrapperTrailingCommaTupleMatch:
         line = make_line('x = "hello world"\n')
         result = StringParenWrapper._trailing_comma_tuple_match(line)
         assert result is None
+
+
+def _find_node(tree: object, node_type: int) -> object:
+    """Walk a parse tree depth-first and return the first Node with the given type."""
+    from blib2to3.pytree import Node as _Node
+
+    if isinstance(tree, _Node):
+        if tree.type == node_type:
+            return tree
+        for child in tree.children:
+            result = _find_node(child, node_type)
+            if result is not None:
+                return result
+    return None
+
+
+class TestStringParenWrapperDictOrLambdaMatch:
+    """Tests for StringParenWrapper._dict_or_lambda_match."""
+
+    def _dict_leaves(self, src: str) -> list:
+        """Parse src and return leaves from the first dictsetmaker node."""
+        from black.nodes import syms
+
+        tree = lib2to3_parse(src)
+        node = _find_node(tree, syms.dictsetmaker)
+        assert node is not None, "No dictsetmaker found"
+        return list(node.leaves())  # type: ignore[attr-defined]
+
+    def _lambda_leaves(self, src: str) -> list:
+        """Parse src and return leaves from the first lambdef node."""
+        from black.nodes import syms
+
+        tree = lib2to3_parse(src)
+        node = _find_node(tree, syms.lambdef)
+        assert node is not None, "No lambdef found"
+        return list(node.leaves())  # type: ignore[attr-defined]
+
+    def test_dict_string_value_returns_string_idx(self) -> None:
+        # {"key": "value"} — dict with string value should return idx of "value"
+        LL = self._dict_leaves('{"key": "value"}\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result == 2
+        assert LL[result].value == '"value"'
+
+    def test_dict_string_value_with_trailing_comma_returns_string_idx(self) -> None:
+        # {"key": "value",} — trailing comma is consumed; still returns idx of "value"
+        LL = self._dict_leaves('{"key": "value",}\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result == 2
+        assert LL[result].value == '"value"'
+
+    def test_dict_multi_entry_returns_last_string_idx(self) -> None:
+        # {"k1": "v1", "k2": "v2"} — first string has more leaves after it,
+        # so the loop continues and returns the index of the last matching string
+        LL = self._dict_leaves('{"k1": "v1", "k2": "v2"}\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result is not None
+        assert LL[result].type == token.STRING
+
+    def test_dict_non_string_value_returns_none(self) -> None:
+        # {"key": 42} — value is not a string, no match
+        LL = self._dict_leaves('{"key": 42}\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result is None
+
+    def test_lambda_with_arg_string_body_returns_string_idx(self) -> None:
+        # lambda x: "value" — lambdef; colon followed by string
+        LL = self._lambda_leaves('lambda x: "value"\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result == 3
+        assert LL[result].value == '"value"'
+
+    def test_lambda_no_arg_string_body_returns_string_idx(self) -> None:
+        # lambda: "value" — lambdef without arguments
+        LL = self._lambda_leaves('lambda: "value"\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result == 2
+        assert LL[result].value == '"value"'
+
+    def test_lambda_non_string_body_returns_none(self) -> None:
+        # lambda: 42 — body is not a string
+        LL = self._lambda_leaves('lambda: 42\n')
+        result = StringParenWrapper._dict_or_lambda_match(LL)
+        assert result is None
+
+    def test_plain_leaves_not_in_dict_or_lambda_returns_none(self) -> None:
+        # Leaves with no dictsetmaker/lambdef ancestor return None
+        from blib2to3.pytree import Leaf as _Leaf
+
+        leaf = _Leaf(token.NAME, "x")
+        result = StringParenWrapper._dict_or_lambda_match([leaf])
+        assert result is None
