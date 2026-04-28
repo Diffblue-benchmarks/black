@@ -11,6 +11,7 @@ from black.comments import (
     _find_compound_statement_context,
     _generate_ignored_nodes_from_fmt_skip,
     _get_compound_statement_header,
+    _handle_comment_only_fmt_block,
     _is_valid_standalone_fmt_comment,
     _should_keep_compound_statement_inline,
     _should_process_fmt_comment,
@@ -1235,3 +1236,208 @@ def test_handle_regular_fmt_block_plain_leaf_with_nonempty_lines(
     )
     # plain_var is stringified via else branch; fmt_off_prefix extracted from prefix with \n
     assert "plain_var" in standalone.value
+
+
+# ---------------------------------------------------------------------------
+# _handle_comment_only_fmt_block
+# ---------------------------------------------------------------------------
+
+def _make_dummy_comment() -> ProtoComment:
+    """Return a dummy ProtoComment used as placeholder argument."""
+    return ProtoComment(
+        type=token.COMMENT,
+        value="# fmt: off",
+        newlines=0,
+        consumed=10,
+        form_feed=False,
+        leading_whitespace="",
+    )
+
+
+def test_handle_comment_only_fmt_block_returns_false_no_directives(
+    mode: Mode,
+) -> None:
+    # No fmt:off/on in prefix → both indices remain None → returns False (line 271-272)
+    prefix = "\n# regular comment\n# another comment\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is False
+
+
+def test_handle_comment_only_fmt_block_returns_false_fmt_off_only(
+    mode: Mode,
+) -> None:
+    # fmt:off present but no matching fmt:on → fmt_on_idx stays None → returns False
+    prefix = "\n# fmt: off\n# some content\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is False
+
+
+def test_handle_comment_only_fmt_block_returns_false_fmt_on_only(
+    mode: Mode,
+) -> None:
+    # fmt:on present but no fmt:off → fmt_off_idx stays None → returns False
+    prefix = "\n# some content\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is False
+
+
+def test_handle_comment_only_fmt_block_basic_returns_true(
+    mode: Mode,
+) -> None:
+    # fmt:off followed by fmt:on → inserts STANDALONE_COMMENT, returns True (lines 254-330)
+    prefix = "\n# fmt: off\n# content\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    # A STANDALONE_COMMENT should have been inserted into parent
+    sc_children = [
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    ]
+    assert len(sc_children) == 1
+
+
+def test_handle_comment_only_fmt_block_standalone_comment_value(
+    mode: Mode,
+) -> None:
+    # Verify hidden_value contains fmt:off + content + fmt:on (lines 282-285)
+    prefix = "\n# fmt: off\n# preserved content\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "y", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    sc = next(
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    assert "# fmt: off" in sc.value
+    assert "# preserved content" in sc.value
+    assert "# fmt: on" in sc.value
+
+
+def test_handle_comment_only_fmt_block_hidden_value_strips_trailing_newline(
+    mode: Mode,
+) -> None:
+    # hidden_value ends with \n → should be stripped (lines 284-285)
+    # Use an empty line before fmt:on so content_between ends with \n
+    prefix = "\n# fmt: off\n# content\n\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "z", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    sc = next(
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # hidden_value should NOT end with \n after stripping
+    assert not sc.value.endswith("\n")
+
+
+def test_handle_comment_only_fmt_block_fmt_off_idx_zero_uses_previous_consumed(
+    mode: Mode,
+) -> None:
+    # fmt:off is at idx 0 → pre_fmt_off_consumed = previous_consumed (lines 289-291)
+    prefix = "\n# fmt: off\n# c\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "a", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    # Pass previous_consumed=5 to verify it's used for prefix building
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 5, mode)
+    assert result is True
+    sc = next(
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # standalone_comment_prefix starts with original_prefix[:5]
+    assert prefix[:5] in sc.prefix
+
+
+def test_handle_comment_only_fmt_block_fmt_off_not_first_comment(
+    mode: Mode,
+) -> None:
+    # fmt:off is NOT at idx 0 → pre_fmt_off_consumed uses last-comment-before-fmtoff consumed
+    # (lines 293-295)
+    prefix = "\n# leading comment\n# fmt: off\n# c\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "b", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    sc_children = [
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    ]
+    assert len(sc_children) == 1
+
+
+def test_handle_comment_only_fmt_block_updates_leaf_prefix(
+    mode: Mode,
+) -> None:
+    # leaf.prefix is updated to content after fmt:on consumed position (line 307)
+    prefix = "\n# fmt: off\n# c\n# fmt: on\nremaining_whitespace"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    # After processing, leaf.prefix should be what came after fmt:on consumed pos
+    assert "# fmt: off" not in leaf.prefix
+    assert "# fmt: on" not in leaf.prefix
+
+
+def test_handle_comment_only_fmt_block_fmt_off_prefix_no_newline(
+    mode: Mode,
+) -> None:
+    # fmt_off_prefix has no newline → not split (line 301-304, else branch)
+    # This occurs when fmt:off is a trailing comment (on the same line as other code)
+    # We simulate: first comment is trailing "# fmt: off" (at index 0 in list_comments)
+    prefix = "  # fmt: off\n# content\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    sc_children = [
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    ]
+    assert len(sc_children) == 1
+
+
+def test_handle_comment_only_fmt_block_leaf_idx_found(
+    mode: Mode,
+) -> None:
+    # Verifies leaf_idx is found (lines 313-317, 319) and STANDALONE_COMMENT inserted
+    # at the correct position (before leaf)
+    prefix = "\n# fmt: off\n# body\n# fmt: on\n"
+    leaf = Leaf(token.NAME, "target", prefix=prefix)
+    other = Leaf(token.NAME, "other")
+    parent = Node(syms.simple_stmt, [other, leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    # STANDALONE_COMMENT should be inserted before `leaf` (target) in parent
+    leaf_pos = next(
+        idx for idx, c in enumerate(parent.children) if c is leaf
+    )
+    sc_pos = next(
+        idx for idx, c in enumerate(parent.children)
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    assert sc_pos < leaf_pos
+
+
+def test_handle_comment_only_fmt_block_yapf_directives(
+    mode: Mode,
+) -> None:
+    # yapf: disable / yapf: enable are also valid fmt directives (FMT_OFF / FMT_ON)
+    prefix = "\n# yapf: disable\n# some code\n# yapf: enable\n"
+    leaf = Leaf(token.NAME, "x", prefix=prefix)
+    parent = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
+    result = _handle_comment_only_fmt_block(leaf, _make_dummy_comment(), 0, mode)
+    assert result is True
+    sc_children = [
+        c for c in parent.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    ]
+    assert len(sc_children) == 1
