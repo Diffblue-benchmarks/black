@@ -1328,6 +1328,40 @@ class TestEmptyLineTrackerGetBlockFirstDecoratedFuncname:
         line = make_line(leaves=leaves)
         assert EmptyLineTracker._get_block_first_decorated_funcname(line) is None
 
+    def test_colon_without_next_sibling_returns_none(self) -> None:
+        # Colon leaf not attached to a tree -> next_sibling is None -> line 752
+        colon = make_leaf(token.COLON, ":")
+        line = make_line(leaves=[colon])
+        assert EmptyLineTracker._get_block_first_decorated_funcname(line) is None
+
+    def test_block_with_decorated_class_returns_none(self) -> None:
+        # Decorated class (not function) triggers the break at line 758
+        tree = lib2to3_parse("if True:\n    @decorator\n    class Foo: pass\n")
+        if_stmt = find_node(tree, syms.if_stmt)
+        if_line = make_line()
+        for child in if_stmt.children[:3]:
+            if isinstance(child, Leaf):
+                if_line.leaves.append(child)
+            elif hasattr(child, "leaves"):
+                for leaf in child.leaves():
+                    if_line.leaves.append(leaf)
+        result = EmptyLineTracker._get_block_first_decorated_funcname(if_line)
+        assert result is None
+
+    def test_block_starting_with_plain_statement_returns_none(self) -> None:
+        # Suite starts with a plain statement (not decorated) -> break at line 760
+        tree = lib2to3_parse("if True:\n    x = 1\n")
+        if_stmt = find_node(tree, syms.if_stmt)
+        if_line = make_line()
+        for child in if_stmt.children[:3]:
+            if isinstance(child, Leaf):
+                if_line.leaves.append(child)
+            elif hasattr(child, "leaves"):
+                for leaf in child.leaves():
+                    if_line.leaves.append(leaf)
+        result = EmptyLineTracker._get_block_first_decorated_funcname(if_line)
+        assert result is None
+
 
 class TestEmptyLineTrackerMaybeEmptyLines:
     def test_first_line_returns_zero_before(self) -> None:
