@@ -1,5 +1,6 @@
 """Tests for black.parsing module."""
 import ast
+from unittest.mock import patch
 
 import pytest
 
@@ -83,6 +84,38 @@ class TestLib2to3Parse:
     def test_empty_string_parses(self) -> None:
         result = lib2to3_parse("")
         assert result is not None
+
+    def test_token_error_raises_invalid_input(self) -> None:
+        # Unclosed triple-quoted string triggers TokenError (EOF in multi-line statement)
+        # covering lines 92-105 in parsing.py
+        with pytest.raises(InvalidInput):
+            lib2to3_parse('x = """hello')
+
+    def test_token_error_with_out_of_bounds_lineno_raises_invalid_input(self) -> None:
+        # When TokenError lineno exceeds source lines, faulty_line falls back to sentinel
+        # covering lines 97-98 in parsing.py
+        from blib2to3.pgen2.tokenize import TokenError
+
+        te = TokenError("Unexpected EOF", (99, 0))
+        with patch("black.parsing.driver.Driver") as MockDriver:
+            instance = MockDriver.return_value
+            instance.parse_string.side_effect = te
+            with pytest.raises(InvalidInput) as exc_info:
+                lib2to3_parse("x = 1", {TargetVersion.PY38})
+        assert "<line number missing in source>" in str(exc_info.value)
+
+    def test_parse_error_with_out_of_bounds_lineno_raises_invalid_input(self) -> None:
+        # When ParseError lineno exceeds source lines, faulty_line falls back to sentinel
+        # covering lines 81-82 in parsing.py
+        from blib2to3.pgen2.parse import ParseError
+
+        pe = ParseError("bad input", None, None, ("", (99, 0)))
+        with patch("black.parsing.driver.Driver") as MockDriver:
+            instance = MockDriver.return_value
+            instance.parse_string.side_effect = pe
+            with pytest.raises(InvalidInput) as exc_info:
+                lib2to3_parse("x = 1", {TargetVersion.PY38})
+        assert "<line number missing in source>" in str(exc_info.value)
 
 
 class TestParseSingleVersion:
