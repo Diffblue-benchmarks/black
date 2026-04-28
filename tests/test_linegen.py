@@ -373,6 +373,56 @@ class TestVisitStandaloneComment:
         result = fmt(src)
         assert "x=1" in result
 
+    def test_fmt_off_comment_only_block_no_prefix_comments(self):
+        # Covers lines 425-427: is_fmt_off_block=True, prefix has no comments
+        # A comment-only fmt:off/on block where the STANDALONE_COMMENT has no
+        # preceding comments in its prefix
+        src = "# fmt: off\n# some content\n# fmt: on\nx = 1\n"
+        result = fmt(src)
+        assert "# fmt: off" in result
+        assert "# some content" in result
+        assert "# fmt: on" in result
+        assert "x = 1" in result
+
+    def test_fmt_off_comment_only_block_with_prefix_comments(self):
+        # Covers lines 413-423: is_fmt_off_block=True, prefix has non-fmt comments
+        # A comment before a comment-only fmt:off/on block; the preceding comment
+        # becomes part of the STANDALONE_COMMENT prefix, triggering the
+        # generate_comments branch that processes and clears the prefix
+        src = "# a preceding comment\n# fmt: off\n# some content\n# fmt: on\nx = 1\n"
+        result = fmt(src)
+        assert "# a preceding comment" in result
+        assert "# fmt: off" in result
+        assert "# some content" in result
+        assert "# fmt: on" in result
+        assert "x = 1" in result
+
+    def test_fmt_off_comment_block_inside_function(self):
+        # Covers is_fmt_off_block path inside a function
+        src = "def foo():\n    # fmt: off\n    # body\n    # fmt: on\n    x = 1\n"
+        result = fmt(src)
+        assert "# fmt: off" in result
+        assert "# body" in result
+        assert "# fmt: on" in result
+        assert "x = 1" in result
+
+    def test_fmt_off_comment_block_with_prefix_comment_inside_function(self):
+        # Covers lines 413-423 inside an indented block
+        src = (
+            "def foo():\n"
+            "    # header comment\n"
+            "    # fmt: off\n"
+            "    # body\n"
+            "    # fmt: on\n"
+            "    x = 1\n"
+        )
+        result = fmt(src)
+        assert "# header comment" in result
+        assert "# fmt: off" in result
+        assert "# body" in result
+        assert "# fmt: on" in result
+        assert "x = 1" in result
+
 
 # ── LineGenerator.visit_factor ─────────────────────────────────────────────
 
