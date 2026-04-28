@@ -39,6 +39,7 @@ from black import (
     validate_metadata,
     validate_regex,
 )
+from black.parsing import ASTSafetyError, SourceASTParseError
 from black.mode import Mode, Preview, TargetVersion
 from black.parsing import lib2to3_parse
 from black.report import Changed, NothingChanged, Report
@@ -281,6 +282,32 @@ class TestAssertEquivalent:
     def test_equivalent_reformatted(self) -> None:
         # These are semantically equivalent
         assert_equivalent("x=1\n", "x = 1\n")
+
+    def test_invalid_src_raises_source_ast_parse_error(self) -> None:
+        # Unparseable src should raise SourceASTParseError (line 1637-1638)
+        invalid_src = "def def def\n"
+        with pytest.raises(SourceASTParseError):
+            assert_equivalent(invalid_src, "x = 1\n")
+
+    def test_invalid_dst_raises_ast_safety_error(self) -> None:
+        # Mock parse_ast to succeed for src but fail for dst (lines 1647-1649)
+        original_parse_ast = black.parse_ast
+        call_count = [0]
+
+        def mock_parse_ast(src: str):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                return original_parse_ast(src)
+            raise SyntaxError("mock dst parse failure")
+
+        with patch("black.parse_ast", side_effect=mock_parse_ast):
+            with pytest.raises(ASTSafetyError):
+                assert_equivalent("x = 1\n", "y = 2\n")
+
+    def test_non_equivalent_raises_ast_safety_error(self) -> None:
+        # Different variable names → different ASTs → ASTSafetyError (lines 1658-1659)
+        with pytest.raises(ASTSafetyError):
+            assert_equivalent("x = 1\n", "y = 1\n")
 
 
 class TestAssertStable:
