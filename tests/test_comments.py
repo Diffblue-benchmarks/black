@@ -9,6 +9,7 @@ from black.comments import (
     FMT_SKIP,
     ProtoComment,
     _find_compound_statement_context,
+    _generate_ignored_nodes_from_fmt_skip,
     _get_compound_statement_header,
     _is_valid_standalone_fmt_comment,
     _should_keep_compound_statement_inline,
@@ -539,3 +540,261 @@ def test_get_compound_statement_header_no_semicolons(mode: Mode) -> None:
     stmt = Node(syms.simple_stmt, [leaf, Leaf(token.NEWLINE, "\n")])
     result = _get_compound_statement_header(stmt, stmt)
     assert result == []
+
+
+# ---------------------------------------------------------------------------
+# _generate_ignored_nodes_from_fmt_skip
+# ---------------------------------------------------------------------------
+
+
+def test_generate_ignored_nodes_early_return_no_comments(mode: Mode) -> None:
+    # Early return (line 644): leaf prefix has no comment → not comments → return
+    newline = Leaf(token.NEWLINE, "\n", prefix="")
+    Node(syms.simple_stmt, [Leaf(token.NAME, "x"), newline])
+    proto = ProtoComment(
+        type=token.COMMENT,
+        value="# fmt: skip",
+        newlines=0,
+        consumed=12,
+        form_feed=False,
+        leading_whitespace="",
+    )
+    result = list(_generate_ignored_nodes_from_fmt_skip(newline, proto, mode))
+    assert result == []
+
+
+def test_generate_ignored_nodes_early_return_comment_mismatch(mode: Mode) -> None:
+    # Early return (line 644): comment.value != comments[0].value → return
+    newline = Leaf(token.NEWLINE, "\n", prefix="  # fmt: skip")
+    Node(syms.simple_stmt, [Leaf(token.NAME, "x"), newline])
+    # Pass a proto whose value does not match what's in the prefix
+    proto = ProtoComment(
+        type=token.COMMENT,
+        value="# fmt: off",
+        newlines=0,
+        consumed=10,
+        form_feed=False,
+        leading_whitespace="  ",
+    )
+    result = list(_generate_ignored_nodes_from_fmt_skip(newline, proto, mode))
+    assert result == []
+
+
+def test_generate_ignored_nodes_prev_sibling_from_parent(mode: Mode) -> None:
+    # Line 647: leaf.prev_sibling is None → prev_sibling set from parent.prev_sibling
+    # Models: if x:  # fmt: skip (NEWLINE inside suite; suite.prev_sibling = COLON)
+    from black import lib2to3_parse
+
+    src = "if x:\n    pass\n"
+    tree = lib2to3_parse(src)
+    # Find the NEWLINE at the start of the suite and inject fmt: skip
+    for leaf in tree.pre_order():
+        if (
+            leaf.type == token.NEWLINE
+            and leaf.parent is not None
+            and leaf.parent.type == syms.suite
+            and leaf.prev_sibling is None
+        ):
+            leaf.prefix = "  # fmt: skip"
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            assert comments, "Expected comments in prefix"
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            # Should include if, x, : at minimum (traversal through suite.prev_sibling=COLON)
+            result_types = [n.type for n in result if hasattr(n, "type")]
+            assert token.COLON in result_types
+            return
+    pytest.fail("No matching NEWLINE leaf found in suite")
+
+
+def test_generate_ignored_nodes_while_loop_traversal(mode: Mode) -> None:
+    # Lines 680, 681, 689, 690, 724, 726, 727: while loop traversal
+    # 'a; b  # fmt: skip' – multiple siblings cause while loop to execute
+    from black import lib2to3_parse
+
+    src = "a; b  # fmt: skip\n"
+    tree = lib2to3_parse(src)
+    for leaf in tree.pre_order():
+        if hasattr(leaf, "prefix") and "# fmt: skip" in leaf.prefix:
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            result_values = [
+                n.value for n in result if isinstance(n, Leaf) and hasattr(n, "value")
+            ]
+            assert "a" in result_values
+            assert ";" in result_values
+            return
+    pytest.fail("No fmt: skip leaf found")
+
+
+def test_generate_ignored_nodes_standalone_comment_break(mode: Mode) -> None:
+    # Lines 693, 698: traversal stops when it encounters a STANDALONE_COMMENT
+    # with the fmt_pass_converted_first_leaf attribute
+    name_a = Leaf(token.NAME, "a")
+    standalone = Leaf(STANDALONE_COMMENT, "# standalone")
+    standalone.fmt_pass_converted_first_leaf = name_a  # type: ignore[attr-defined]
+    name_b = Leaf(token.NAME, "b")
+    newline = Leaf(token.NEWLINE, "\n", prefix="  # fmt: skip")
+    Node(
+        syms.simple_stmt, [name_a, Leaf(token.SEMI, ";"), standalone, name_b, newline]
+    )
+    comments = list_comments(newline.prefix, is_endmarker=False, mode=mode)
+    result = list(_generate_ignored_nodes_from_fmt_skip(newline, comments[0], mode))
+    # Only 'b' should be included; traversal stops at standalone
+    assert len(result) == 1
+    assert isinstance(result[0], Leaf)
+    assert result[0].value == "b"
+
+
+def test_generate_ignored_nodes_closing_bracket_atom(mode: Mode) -> None:
+    # Lines 700, 705: CLOSING_BRACKET leaf inside an atom parent → promotes to atom
+    from black import lib2to3_parse
+
+    src = "(a + b); c  # fmt: skip\n"
+    tree = lib2to3_parse(src)
+    for leaf in tree.pre_order():
+        if hasattr(leaf, "prefix") and "# fmt: skip" in leaf.prefix:
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            # atom (a + b) should appear as a node in result (promoted from RPAR)
+            from blib2to3.pytree import Node as BNode
+
+            has_atom = any(
+                isinstance(n, BNode) and n.type == syms.atom for n in result
+            )
+            assert has_atom, f"Expected atom node in result, got: {result}"
+            return
+    pytest.fail("No fmt: skip leaf found")
+
+
+def test_generate_ignored_nodes_indent_stop(mode: Mode) -> None:
+    # Lines 707, 708, 709: traversal stops at INDENT node
+    # 'if True:\n    a; b  # fmt: skip' – backward traversal hits INDENT
+    from black import lib2to3_parse
+
+    src = "if True:\n    a; b  # fmt: skip\n"
+    tree = lib2to3_parse(src)
+    for leaf in tree.pre_order():
+        if hasattr(leaf, "prefix") and "# fmt: skip" in leaf.prefix:
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            result_values = [
+                n.value for n in result if isinstance(n, Leaf) and hasattr(n, "value")
+            ]
+            # INDENT itself should not be in result (we break before inserting it)
+            assert "if" in result_values
+            assert "True" in result_values
+            return
+    pytest.fail("No fmt: skip leaf found")
+
+
+def test_generate_ignored_nodes_dedent_stop(mode: Mode) -> None:
+    # Lines 711, 712: traversal stops at DEDENT node
+    # Statement after a class definition – backward traversal enters classdef and hits DEDENT
+    from black import lib2to3_parse
+
+    src = "class Foo:\n    pass\nx = 1  # fmt: skip\n"
+    tree = lib2to3_parse(src)
+    for leaf in tree.pre_order():
+        if hasattr(leaf, "prefix") and "# fmt: skip" in leaf.prefix:
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            # Only x = 1 should be returned; classdef is excluded due to DEDENT stop
+            from blib2to3.pytree import Node as BNode
+
+            has_classdef = any(
+                isinstance(n, BNode) and n.type == syms.classdef for n in result
+            )
+            assert not has_classdef, "classdef should not be in result"
+            return
+    pytest.fail("No fmt: skip leaf found")
+
+
+def test_generate_ignored_nodes_asexpr_test(mode: Mode) -> None:
+    # Lines 716, 722: asexpr_test inside with_stmt → promote to asexpr_test node
+    from black import lib2to3_parse
+
+    src = "with open('f') as fp:\n    pass\n"
+    tree = lib2to3_parse(src)
+    # Inject fmt: skip into the NEWLINE inside the suite
+    for leaf in tree.pre_order():
+        if (
+            leaf.type == token.NEWLINE
+            and leaf.parent is not None
+            and leaf.parent.type == syms.suite
+        ):
+            leaf.prefix = "  # fmt: skip"
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            from blib2to3.pytree import Node as BNode
+
+            # asexpr_test node should appear in result
+            has_asexpr = any(
+                isinstance(n, BNode) and n.type == syms.asexpr_test for n in result
+            )
+            assert has_asexpr, f"Expected asexpr_test in result, got: {result}"
+            return
+    pytest.fail("No NEWLINE leaf found in suite")
+
+
+def test_generate_ignored_nodes_compound_stmt_header(mode: Mode) -> None:
+    # Lines 733, 734, 735: compound statement header added for inline compound stmts
+    from black import lib2to3_parse
+
+    src = "if True: a = 1; b = 2  # fmt: skip\n"
+    tree = lib2to3_parse(src)
+    for leaf in tree.pre_order():
+        if hasattr(leaf, "prefix") and "# fmt: skip" in leaf.prefix:
+            comments = list_comments(leaf.prefix, is_endmarker=False, mode=mode)
+            result = list(
+                _generate_ignored_nodes_from_fmt_skip(leaf, comments[0], mode)
+            )
+            result_values = [
+                n.value for n in result if isinstance(n, Leaf) and hasattr(n, "value")
+            ]
+            # Header nodes (if, True, :) must be prepended
+            assert result_values[0] == "if"
+            assert "True" in result_values
+            assert ":" in result_values
+            return
+    pytest.fail("No fmt: skip leaf found")
+
+
+def test_generate_ignored_nodes_suite_branch_empty(mode: Mode) -> None:
+    # Lines 738, 744, 745: suite branch entered when leaf is NEWLINE inside a suite
+    # with no prev_sibling on the suite itself
+    newline = Leaf(token.NEWLINE, "\n", prefix="  # fmt: skip")
+    Node(syms.suite, [newline])
+    # suite has no parent → suite.prev_sibling = None → suite branch triggered
+    comments = list_comments(newline.prefix, is_endmarker=False, mode=mode)
+    result = list(_generate_ignored_nodes_from_fmt_skip(newline, comments[0], mode))
+    # No siblings → empty result
+    assert result == []
+
+
+def test_generate_ignored_nodes_suite_branch_async(mode: Mode) -> None:
+    # Lines 751, 752, 757, 758: async grandparent in suite branch
+    # Construct: async_stmt -> [ASYNC, funcdef -> [suite -> [NEWLINE]]]
+    async_leaf = Leaf(token.ASYNC, "async")
+    newline = Leaf(token.NEWLINE, "\n", prefix="  # fmt: skip")
+    suite_node = Node(syms.suite, [newline])
+    funcdef = Node(syms.funcdef, [suite_node])
+    Node(syms.async_stmt, [async_leaf, funcdef])
+    # suite_node.prev_sibling = None → suite branch
+    # grandparent (funcdef).prev_sibling = ASYNC → inserted into ignored_nodes
+    comments = list_comments(newline.prefix, is_endmarker=False, mode=mode)
+    result = list(_generate_ignored_nodes_from_fmt_skip(newline, comments[0], mode))
+    assert len(result) == 1
+    assert isinstance(result[0], Leaf)
+    assert result[0].type == token.ASYNC
