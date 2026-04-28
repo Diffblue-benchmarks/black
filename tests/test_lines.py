@@ -2098,3 +2098,83 @@ class TestEmptyLineTrackerMaybeEmptyLinesUncovered:
 
         # The elif resets _pyi_previous_decorated_func to None
         assert tracker._pyi_previous_decorated_func is None
+
+
+class TestEmptyLineTrackerIsDecoratorInConditionalOverload:
+    """Tests for EmptyLineTracker._is_decorator_in_conditional_overload."""
+
+    def _get_decorator_line(self, tree, index: int = 0) -> Line:
+        """Extract the decorator line from the nth decorated node in the tree."""
+        decorated_nodes = find_all_nodes(tree, syms.decorated)
+        decorated = decorated_nodes[index]
+        decorator_leaves = list(decorated.children[0].leaves())
+        return make_line(leaves=decorator_leaves)
+
+    def test_non_decorator_line_returns_false(self) -> None:
+        # name is None when line is not a decorator -> returns False at line 800
+        leaf = make_leaf(token.NAME, "x")
+        line = make_line(leaves=[leaf])
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+    def test_decorator_for_class_returns_false(self) -> None:
+        # Decorator decorates a class, so _get_decorator_target_name returns None
+        tree = lib2to3_parse("@deco\nclass Foo: pass\n")
+        line = self._get_decorator_line(tree)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+    def test_top_level_decorator_suite_not_suite_type_returns_false(self) -> None:
+        # decorated.parent is file_input, not syms.suite -> returns False at line 808
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        line = self._get_decorator_line(tree)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+    def test_class_body_decorator_parent_not_if_stmt_returns_false(self) -> None:
+        # Decorator inside a class body: suite.parent is classdef, not if_stmt
+        # -> returns False at line 812
+        tree = lib2to3_parse("class Outer:\n    @deco\n    def foo(): pass\n")
+        line = self._get_decorator_line(tree)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+    def test_if_stmt_no_adjacent_no_branch_returns_false(self) -> None:
+        # Decorator inside if_stmt, no adjacent decorated sibling, no else branch
+        # -> returns False via _if_stmt_branch_has_func_named at line 826
+        tree = lib2to3_parse("if True:\n    @deco\n    def foo(): pass\n")
+        line = self._get_decorator_line(tree)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+    def test_if_stmt_adjacent_sibling_same_name_returns_true(self) -> None:
+        # Decorator inside if_stmt; if_stmt has adjacent decorated sibling with same name
+        # -> returns True at line 823
+        tree = lib2to3_parse(
+            "if True:\n    @deco\n    def foo(): pass\n@deco\ndef foo(): pass\n"
+        )
+        line = self._get_decorator_line(tree, index=0)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is True
+
+    def test_if_stmt_else_branch_same_name_returns_true(self) -> None:
+        # Decorator in if-branch; else-branch also has a same-name decorated function
+        # -> returns True via _if_stmt_branch_has_func_named at line 826
+        tree = lib2to3_parse(
+            "if True:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+            "else:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+        )
+        line = self._get_decorator_line(tree, index=0)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is True
+
+    def test_if_stmt_else_branch_different_name_returns_false(self) -> None:
+        # Decorator in if-branch; else-branch has a different-name decorated function
+        # -> returns False via _if_stmt_branch_has_func_named at line 826
+        tree = lib2to3_parse(
+            "if True:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+            "else:\n"
+            "    @deco\n"
+            "    def bar(): pass\n"
+        )
+        line = self._get_decorator_line(tree, index=0)
+        assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
