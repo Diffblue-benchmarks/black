@@ -1067,3 +1067,62 @@ class TestStringParenWrapperAssertMatch:
         LL = [assert_leaf, name_leaf, comma_leaf, string_leaf, extra_leaf]
         result = StringParenWrapper._assert_match(LL)
         assert result is None
+
+
+class TestStringParenWrapperElseMatch:
+    """Tests for StringParenWrapper._else_match covering uncovered lines."""
+
+    def test_else_match_returns_string_idx(self) -> None:
+        # Ternary line starting with "else" followed immediately by a string
+        # Manually construct: [else, "value"] where else's parent is syms.test
+        test_node = Node(syms.test, [])
+        else_leaf = Leaf(token.NAME, "else")
+        string_leaf = Leaf(token.STRING, '"value"')
+        for child in [else_leaf, string_leaf]:
+            test_node.append_child(child)
+        LL = [else_leaf, string_leaf]
+        result = StringParenWrapper._else_match(LL)
+        assert result == 1
+        assert LL[result].type == token.STRING
+
+    def test_else_match_not_test_parent_returns_none(self) -> None:
+        # First leaf's parent is not syms.test; should return None
+        line = make_line("x = 1\n")
+        LL = line.leaves
+        result = StringParenWrapper._else_match(LL)
+        assert result is None
+
+    def test_else_match_first_leaf_not_else_returns_none(self) -> None:
+        # Parent is syms.test but first leaf value is not "else"
+        test_node = Node(syms.test, [])
+        if_leaf = Leaf(token.NAME, "if")
+        string_leaf = Leaf(token.STRING, '"value"')
+        for child in [if_leaf, string_leaf]:
+            test_node.append_child(child)
+        LL = [if_leaf, string_leaf]
+        result = StringParenWrapper._else_match(LL)
+        assert result is None
+
+    def test_else_match_non_string_after_else_returns_none(self) -> None:
+        # "else" is found but the next visible leaf is not a string
+        test_node = Node(syms.test, [])
+        else_leaf = Leaf(token.NAME, "else")
+        name_leaf = Leaf(token.NAME, "x")
+        for child in [else_leaf, name_leaf]:
+            test_node.append_child(child)
+        LL = [else_leaf, name_leaf]
+        result = StringParenWrapper._else_match(LL)
+        assert result is None
+
+    def test_else_match_empty_par_before_string_returns_string_idx(self) -> None:
+        # Construct: [else, empty_lpar, "value"] — tests idx = 2 branch
+        test_node = Node(syms.test, [])
+        else_leaf = Leaf(token.NAME, "else")
+        empty_lpar = Leaf(token.LPAR, "")
+        string_leaf = Leaf(token.STRING, '"value"')
+        for child in [else_leaf, empty_lpar, string_leaf]:
+            test_node.append_child(child)
+        LL = [else_leaf, empty_lpar, string_leaf]
+        result = StringParenWrapper._else_match(LL)
+        assert result == 2
+        assert LL[result].type == token.STRING
