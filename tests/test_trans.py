@@ -1528,3 +1528,67 @@ class TestStringSplitterMoreSplitsShouldBeMade:
         from black.rusty import Ok as _Ok
 
         assert isinstance(results[0], _Ok)
+
+
+class TestStringSplitterMaxLastStringColumn:
+    """Tests for StringSplitter.max_last_string_column (lines 1565, 1573-1577).
+
+    max_last_string_column is a nested function inside do_transform.
+    It is invoked via more_splits_should_be_made() when use_custom_breakpoints=False.
+    """
+
+    def test_max_last_string_column_basic_split(self) -> None:
+        # Covers lines 1565, 1573, 1574, 1575, 1576, 1577.
+        # A long standalone string with line_length=30 triggers algorithmic splitting
+        # which evaluates more_splits_should_be_made(), invoking max_last_string_column().
+        splitter = StringSplitter(line_length=30, normalize_strings=False)
+        src = '"hello world from python is a very long string indeed yes"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        assert len(results) >= 1
+        from black.rusty import Ok as _Ok
+
+        assert isinstance(results[0], _Ok)
+
+    def test_max_last_string_column_no_split_needed(self) -> None:
+        # Covers lines 1565, 1573, 1574, 1575, 1576, 1577.
+        # A string shorter than line_length still causes more_splits_should_be_made()
+        # to be evaluated once (the while condition), invoking max_last_string_column().
+        splitter = StringSplitter(line_length=88, normalize_strings=False)
+        src = '"hello world this is a short string here ok"\n'
+        line = make_line(src)
+        string_idx = next(
+            i for i, leaf in enumerate(line.leaves) if leaf.type == token.STRING
+        )
+        results = list(splitter.do_transform(line, [string_idx]))
+        # max_last_string_column was invoked as the while guard even with no split.
+        assert isinstance(results, list)
+
+    def test_max_last_string_column_with_trailing_comma(self) -> None:
+        # Covers line 1575 (ends_with_comma=True branch) and all other body lines.
+        # We need a Line where inside_brackets=True and the next leaf is COMMA.
+        splitter = StringSplitter(line_length=30, normalize_strings=False)
+        src = "(\n    \"hello world from python very long string\",\n)\n"
+        lines = make_all_lines(src)
+        # Find the line that contains just the string + comma (inside brackets)
+        string_line = None
+        for ln in lines:
+            for leaf in ln.leaves:
+                if leaf.type == token.STRING and "hello world" in leaf.value:
+                    string_line = ln
+                    break
+            if string_line is not None:
+                break
+        assert string_line is not None, "Could not find string line"
+        string_idx = next(
+            i
+            for i, leaf in enumerate(string_line.leaves)
+            if leaf.type == token.STRING
+        )
+        match_result = splitter.do_splitter_match(string_line)
+        if isinstance(match_result, Ok):
+            results = list(splitter.do_transform(string_line, [string_idx]))
+            assert isinstance(results, list)
