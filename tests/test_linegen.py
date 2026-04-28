@@ -647,6 +647,56 @@ class TestMaybeParensInvisible:
         result = fmt(src)
         assert "(1 + 2)" in result
 
+    # Lines 1856, 1871: walrus assignment where parent type is in restricted list
+    def test_walrus_in_assert_stmt_parens_preserved(self):
+        # (x := val) in assert_stmt context → maybe_make_parens_invisible_in_atom
+        # hits line 1856 (parent.type check) and returns False at line 1871
+        src = "assert (x := 10)\n"
+        result = fmt(src)
+        assert "(x := 10)" in result
+
+    def test_walrus_in_return_stmt_parens_preserved(self):
+        # (x := val) in return_stmt context → line 1856 parent check → False at 1871
+        src = "def foo():\n    return (x := 10)\n"
+        result = fmt(src)
+        assert "(x := 10)" in result
+
+    def test_walrus_in_annassign_parens_preserved(self):
+        # (x := val) in annassign context → line 1856 parent check → False at 1871
+        src = "y: int\ny = (x := 10)\n"
+        result = fmt(src)
+        assert "(x := 10)" in result
+
+    # Line 1896: is_atom_with_invisible_parens(middle) → middle.replace(...)
+    def test_double_parens_reduced(self):
+        # ((expr)) → the inner atom gets invisible parens via recursive call,
+        # is_atom_with_invisible_parens(middle) is True → line 1896 executes
+        src = "x = ((1))\n"
+        result = fmt(src)
+        assert result == "x = 1\n"
+
+    def test_triple_parens_reduced(self):
+        # (((expr))) → exercises nested invisible paren stripping at line 1896
+        src = "x = (((1)))\n"
+        result = fmt(src)
+        assert result == "x = 1\n"
+
+    # Lines 1898-1902: comment before inner opening paren preserved when stripping
+    def test_comment_before_inner_paren_preserved(self):
+        # When nested parens are stripped, a comment before the inner LPAR
+        # (stored in inner LPAR prefix) must be preserved (lines 1898-1900)
+        src = "x = (\n    # comment\n    (1)\n)\n"
+        result = fmt(src)
+        assert "# comment" in result
+
+    # Lines 1904-1906: comment before inner closing paren preserved when stripping
+    def test_comment_before_inner_closing_paren_preserved(self):
+        # When nested parens are stripped, a comment before the inner RPAR
+        # (stored in inner RPAR prefix) must be moved to last.prefix (lines 1904-1906)
+        src = "x = (\n    (1  # comment\n    )\n)\n"
+        result = fmt(src)
+        assert "# comment" in result
+
 
 # ── should_split_line ──────────────────────────────────────────────────────
 
