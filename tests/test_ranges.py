@@ -21,8 +21,10 @@ from black.ranges import (
 from black.nodes import (
     STANDALONE_COMMENT,
     Leaf,
+    Node,
     first_leaf,
     last_leaf,
+    syms,
 )
 from blib2to3.pgen2.token import NEWLINE
 
@@ -433,6 +435,43 @@ def test_convert_node_to_standalone_comment_basic():
     child = src_node.children[0]
     _convert_node_to_standalone_comment(child)
     # The tree has been modified
+
+
+def test_convert_node_to_standalone_comment_no_leaves():
+    # Covers line 314: early return when first or last leaf is None (empty node)
+    src_node = lib2to3_parse("x = 1\n")
+    empty_node = Node(syms.simple_stmt, [])
+    src_node.append_child(empty_node)
+    # first_leaf of an empty node returns None -> return at line 314
+    _convert_node_to_standalone_comment(empty_node)
+    # Should complete without error and not modify the tree meaningfully
+
+
+def test_convert_node_to_standalone_comment_single_leaf():
+    # Covers line 323: early return when first is last (single-leaf node)
+    src_node = lib2to3_parse("x = 1\n")
+    single_leaf = Leaf(1, "y")
+    src_node.append_child(single_leaf)
+    # first_leaf is single_leaf and last_leaf is single_leaf -> return at line 323
+    _convert_node_to_standalone_comment(single_leaf)
+    # Should return without modifying anything
+
+
+def test_convert_node_to_standalone_comment_decorated():
+    # Covers lines 341 and 344: node.type == syms.decorated branch
+    src = "@some_decorator\ndef func(): pass\n"
+    src_node = lib2to3_parse(src)
+    # Find the decorated node in the tree
+    decorated_node = None
+    for child in src_node.children:
+        if hasattr(child, "type") and child.type == syms.decorated:
+            decorated_node = child
+            break
+    assert decorated_node is not None, "Expected a decorated node in parse tree"
+    _convert_node_to_standalone_comment(decorated_node)
+    # The decorated node should have been replaced by a STANDALONE_COMMENT
+    result_types = [c.type for c in src_node.children]
+    assert STANDALONE_COMMENT in result_types
 
 
 # ---------------------------------------------------------------------------
