@@ -580,3 +580,85 @@ def test_top_level_visitor_with_class():
     src_node = lib2to3_parse(src)
     convert_unchanged_lines(src_node, [(1, 3)])
     # No exception expected
+
+
+# ---------------------------------------------------------------------------
+# _convert_unchanged_line_by_line – match_stmt branch (lines 264-270)
+# ---------------------------------------------------------------------------
+
+
+def test_convert_unchanged_line_by_line_match_stmt_no_intersection():
+    # Exercises lines 264-270: match_stmt branch where subject is not in lines_set
+    src = "match x:\n    case 1:\n        pass\n    case 2:\n        pass\n"
+    src_node = lib2to3_parse(src)
+    # lines_set does not include line 1 (the match header line)
+    # so nodes_to_ignore (match subject) does not intersect -> conversion happens
+    lines_set = {2, 3, 4, 5}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    # Tree modified in-place; no exception expected
+
+
+def test_convert_unchanged_line_by_line_match_stmt_with_intersection():
+    # Exercises lines 264-269: match_stmt branch where subject IS in lines_set
+    src = "match x:\n    case 1:\n        pass\n"
+    src_node = lib2to3_parse(src)
+    # lines_set contains line 1 (the match header) -> no conversion
+    lines_set = {1, 2, 3}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    # Tree should NOT have STANDALONE_COMMENTs for the match header
+    assert _contains_standalone_comment(src_node) is False
+
+
+# ---------------------------------------------------------------------------
+# _convert_unchanged_line_by_line – async suite branch (lines 289, 291)
+# ---------------------------------------------------------------------------
+
+
+def test_convert_unchanged_line_by_line_async_suite_adds_async_token():
+    # Exercises line 289: async function where grandparent.prev_sibling is ASYNC
+    # Also exercises line 291: conversion happens when range not in lines_set
+    src = "async def foo():\n    x = 1\n    y = 2\n"
+    src_node = lib2to3_parse(src)
+    # lines_set contains only lines 2-3 (body), not line 1 (def header with ASYNC)
+    # so nodes_to_ignore (def tokens + ASYNC) don't intersect with lines_set
+    lines_set = {2, 3}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    # Tree modified in-place; no exception expected
+
+
+def test_convert_unchanged_line_by_line_async_suite_intersects():
+    # Exercises lines 283-291 suite branch: async function where lines_set includes
+    # line 1, so no conversion happens (line 291 skipped)
+    src = "async def foo():\n    x = 1\n"
+    src_node = lib2to3_parse(src)
+    # lines_set includes line 1 (the async def header) -> range intersects -> no conversion
+    lines_set = {1, 2}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    assert _contains_standalone_comment(src_node) is False
+
+
+# ---------------------------------------------------------------------------
+# _convert_unchanged_line_by_line – decorators ancestor branch (line 301)
+# ---------------------------------------------------------------------------
+
+
+def test_convert_unchanged_line_by_line_multiple_decorators_not_in_range():
+    # Exercises line 301: ancestor.type == syms.decorator and parent is syms.decorators
+    # When decorator lines are not in lines_set, ancestor is promoted to decorators node
+    src = "@dec1\n@dec2\ndef foo():\n    pass\n"
+    src_node = lib2to3_parse(src)
+    # lines_set contains only lines 3-4 (function body), not decorator lines 1-2
+    # The NEWLINE after @dec1 has ancestor=decorator whose parent=decorators -> line 301
+    lines_set = {3, 4}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    # Tree modified in-place; no exception expected
+
+
+def test_convert_unchanged_line_by_line_multiple_decorators_in_range():
+    # Exercises lines 296-300: decorator check but intersection prevents conversion
+    src = "@dec1\n@dec2\ndef foo():\n    pass\n"
+    src_node = lib2to3_parse(src)
+    # All lines in the set -> no conversion
+    lines_set = {1, 2, 3, 4}
+    _convert_unchanged_line_by_line(src_node, lines_set)
+    assert _contains_standalone_comment(src_node) is False
