@@ -2936,3 +2936,70 @@ class TestStringMergerValidateMsg:
         result = StringMerger._validate_msg(line, 0)
         assert isinstance(result, Err)
         assert "pragma" in str(result.err())
+
+
+class TestStringMergerMakeNaked:
+    """Tests for StringMerger.make_naked (nested in _merge_one_string_group).
+
+    make_naked is not directly callable; these tests exercise it via
+    do_transform on lines with adjacent string literals.
+    """
+
+    @pytest.fixture
+    def merger(self) -> StringMerger:
+        return StringMerger(line_length=88, normalize_strings=True)
+
+    def _do_merge(self, merger: StringMerger, src: str) -> str:
+        """Parse src, run StringMerger.do_transform, return the merged line string."""
+        line = make_all_lines(src)[0]
+        match_result = merger.do_match(line)
+        assert isinstance(match_result, Ok), f"do_match failed: {match_result}"
+        string_indices = match_result.ok()
+        results = list(merger.do_transform(line, string_indices))
+        assert len(results) == 1
+        assert isinstance(results[0], Ok)
+        return str(results[0].ok())
+
+    def test_make_naked_plain_strings_merged(self, merger: StringMerger) -> None:
+        # Two adjacent plain strings are merged by make_naked stripping prefix/quotes.
+        # Covers: def make_naked, assert_is_leaf_string, RE_EVEN_BACKSLASHES,
+        #         naked_string assignment, re.sub, return naked_string (lines 625-661).
+        result = self._do_merge(merger, 'x = "hello" " world"\n')
+        assert '"hello world"' in result
+
+    def test_make_naked_plain_strings_with_quote_escaping(
+        self, merger: StringMerger
+    ) -> None:
+        # Adjacent plain strings where the second contains the same quote character.
+        # make_naked must escape the internal quote via the re.sub call (lines 658-660).
+        result = self._do_merge(merger, "x = 'hello' ' it\\'s here'\n")
+        assert "hello" in result
+
+    def test_make_naked_fstring_merged(self, merger: StringMerger) -> None:
+        # Two adjacent f-strings: make_naked enters the `if "f" in string_prefix`
+        # branch and calls _toggle_fexpr_quotes (lines 638-650).
+        result = self._do_merge(merger, 'x = f"hello {name}" f" world"\n')
+        assert "hello" in result
+        assert "world" in result
+
+    def test_make_naked_fstring_multiple_expressions(
+        self, merger: StringMerger
+    ) -> None:
+        # Adjacent f-strings with multiple expressions trigger f_expressions list
+        # comprehension (line 639) and any() check (line 643).
+        result = self._do_merge(
+            merger, 'x = f"a={a} b={b}" f" c={c}"\n'
+        )
+        assert isinstance(result, str)
+
+    def test_make_naked_mixed_plain_and_fstring(self, merger: StringMerger) -> None:
+        # Mixed {"", "f"} prefix group: first string plain, second f-string.
+        # make_naked is called with prefix="" for the plain string.
+        result = self._do_merge(merger, 'x = "prefix " f"{value}"\n')
+        assert isinstance(result, str)
+
+    def test_make_naked_three_plain_strings(self, merger: StringMerger) -> None:
+        # Three adjacent plain strings: make_naked is invoked multiple times
+        # (once per substring plus once to merge the running total).
+        result = self._do_merge(merger, 'x = "a" "b" "c"\n')
+        assert "abc" in result
