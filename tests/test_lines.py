@@ -2178,3 +2178,90 @@ class TestEmptyLineTrackerIsDecoratorInConditionalOverload:
         )
         line = self._get_decorator_line(tree, index=0)
         assert EmptyLineTracker._is_decorator_in_conditional_overload(line) is False
+
+
+class TestEmptyLineTrackerBlockIsPartOfOverloadGroup:
+    """Tests for EmptyLineTracker._block_is_part_of_overload_group."""
+
+    def _get_if_block_line(self, tree) -> Line:
+        """Build a Line representing the 'if ...:' opening from a parsed tree."""
+        if_stmt = find_node(tree, syms.if_stmt)
+        if_line = make_line()
+        for child in if_stmt.children[:3]:
+            if isinstance(child, Leaf):
+                if_line.leaves.append(child)
+            elif hasattr(child, "leaves"):
+                for leaf in child.leaves():
+                    if_line.leaves.append(leaf)
+        return if_line
+
+    def test_returns_false_when_func_name_is_none(self) -> None:
+        # A non-block line: _get_block_first_decorated_funcname returns None → False
+        # Covers lines 770-772
+        line = make_line(leaves=[make_leaf(token.NAME, "x")])
+        assert EmptyLineTracker._block_is_part_of_overload_group(line) is False
+
+    def test_returns_false_when_suite_is_none(self) -> None:
+        # Mock func_name to be non-None; the colon leaf has no AST parent so
+        # next_sibling is None → returns False.
+        # Covers lines 774-776
+        with patch.object(
+            EmptyLineTracker,
+            "_get_block_first_decorated_funcname",
+            return_value="foo",
+        ):
+            colon_leaf = make_leaf(token.COLON, ":")
+            # colon_leaf has no parent → next_sibling is None
+            line = make_line(leaves=[colon_leaf])
+            assert EmptyLineTracker._block_is_part_of_overload_group(line) is False
+
+    def test_returns_false_when_if_stmt_parent_is_none(self) -> None:
+        # Mock func_name to be non-None; create a suite Node without a parent so
+        # suite.parent (if_stmt) is None → returns False.
+        # Covers lines 777-779
+        from blib2to3.pytree import Node as PyNode
+
+        suite_node = PyNode(syms.suite, [])
+        # suite_node.parent is None (not added to any parent tree)
+        with patch.object(
+            EmptyLineTracker,
+            "_get_block_first_decorated_funcname",
+            return_value="foo",
+        ):
+            colon_mock = MagicMock()
+            colon_mock.next_sibling = suite_node
+            line = make_line()
+            line.leaves = [colon_mock]
+            assert EmptyLineTracker._block_is_part_of_overload_group(line) is False
+
+    def test_adjacent_same_name_returns_true(self) -> None:
+        # if-block contains @deco def foo; next sibling is also @deco def foo → True
+        # Covers lines 782-783, 786
+        tree = lib2to3_parse(
+            "if True:\n    @deco\n    def foo(): pass\n@deco\ndef foo(): pass\n"
+        )
+        line = self._get_if_block_line(tree)
+        assert EmptyLineTracker._block_is_part_of_overload_group(line) is True
+
+    def test_else_branch_same_name_returns_true(self) -> None:
+        # if-block and else-block both contain @deco def foo → True via branch check
+        # Covers line 789 (returning True)
+        tree = lib2to3_parse(
+            "if True:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+            "else:\n"
+            "    @deco\n"
+            "    def foo(): pass\n"
+        )
+        line = self._get_if_block_line(tree)
+        assert EmptyLineTracker._block_is_part_of_overload_group(line) is True
+
+    def test_no_adjacent_no_branch_match_returns_false(self) -> None:
+        # if-block contains foo; no adjacent decorated and no matching branch → False
+        # Covers line 789 (returning False)
+        tree = lib2to3_parse(
+            "if True:\n    @deco\n    def foo(): pass\n"
+        )
+        line = self._get_if_block_line(tree)
+        assert EmptyLineTracker._block_is_part_of_overload_group(line) is False
