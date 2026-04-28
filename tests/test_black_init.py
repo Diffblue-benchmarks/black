@@ -296,6 +296,37 @@ class TestCheckStabilityAndEquivalence:
         # src == dst (no change needed), just verify it works
         check_stability_and_equivalence(src, src, mode=mode)
 
+    def test_source_ast_parse_error_is_reraised(self) -> None:
+        # When assert_equivalent raises SourceASTParseError, it should be re-raised
+        # unchanged (lines 1090-1091)
+        mode = Mode()
+        invalid_src = "def def def\n"
+        valid_dst = "x = 1\n"
+        with pytest.raises(SourceASTParseError):
+            check_stability_and_equivalence(invalid_src, valid_dst, mode=mode)
+
+    def test_ast_safety_error_reraised_with_version_mismatch(self) -> None:
+        # When assert_equivalent raises ASTSafetyError and target versions exceed
+        # runtime, a new ASTSafetyError with a descriptive message is raised
+        # (lines 1092-1097). Use PY315 which exceeds any current runtime.
+        mode = Mode(target_versions={TargetVersion.PY315})
+        original_error = ASTSafetyError("original error")
+        with patch("black.assert_equivalent", side_effect=original_error):
+            with pytest.raises(ASTSafetyError) as exc_info:
+                check_stability_and_equivalence("x = 1\n", "x = 1\n", mode=mode)
+        # The new error should contain the version mismatch explanation
+        assert "failed to verify equivalence" in str(exc_info.value)
+
+    def test_ast_safety_error_reraised_unchanged_when_versions_ok(self) -> None:
+        # When assert_equivalent raises ASTSafetyError but target versions do NOT
+        # exceed runtime, the original error is re-raised (line 1098)
+        mode = Mode()  # no target versions → _target_versions_exceed_runtime returns False
+        original_error = ASTSafetyError("original safety error")
+        with patch("black.assert_equivalent", side_effect=original_error):
+            with pytest.raises(ASTSafetyError) as exc_info:
+                check_stability_and_equivalence("x = 1\n", "x = 1\n", mode=mode)
+        assert "original safety error" in str(exc_info.value)
+
 
 class TestAssertEquivalent:
     def test_equivalent_code(self) -> None:
