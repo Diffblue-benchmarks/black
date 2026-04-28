@@ -389,6 +389,27 @@ class TestResolvesOutsideRootOrCannotStat:
         result = resolves_outside_root_or_cannot_stat(nonexistent, tmp_path, report)
         assert isinstance(result, bool)
 
+    @patch("black.files._cached_resolve")
+    def test_oserror_without_report(self, mock_resolve, tmp_path):
+        # Covers lines 266-269: OSError raised by _cached_resolve, no report provided
+        mock_resolve.side_effect = OSError("permission denied")
+        path = tmp_path / "some_file.py"
+        result = resolves_outside_root_or_cannot_stat(path, tmp_path)
+        assert result is True
+
+    @patch("black.files._cached_resolve")
+    def test_oserror_with_report(self, mock_resolve, tmp_path):
+        # Covers lines 266-269: OSError raised by _cached_resolve, report.path_ignored called
+        mock_resolve.side_effect = OSError("permission denied")
+        path = tmp_path / "some_file.py"
+        report = MagicMock(spec=Report)
+        result = resolves_outside_root_or_cannot_stat(path, tmp_path, report)
+        assert result is True
+        report.path_ignored.assert_called_once()
+        call_args = report.path_ignored.call_args
+        assert call_args[0][0] == path
+        assert "permission denied" in call_args[0][1]
+
 
 class TestBestEffortRelativePath:
     def test_relative_path_simple(self, tmp_path):
