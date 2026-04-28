@@ -966,6 +966,121 @@ def test_generate_ignored_nodes_closing_bracket_fmt_on_yielded(mode: Mode) -> No
     assert any(isinstance(r, Leaf) and r.type == token.RPAR for r in result)
 
 
+def test_stringify_node_standalone_comment_no_trailing_newline(mode: Mode) -> None:
+    """stringify_node adds trailing newline to STANDALONE_COMMENT leaf without one."""
+    from black.comments import _handle_regular_fmt_block
+
+    sc_leaf = Leaf(STANDALONE_COMMENT, "# fmt: off\nx = 1\n# fmt: on")
+    name_leaf = Leaf(token.NAME, "z")
+    inner_node = Node(syms.simple_stmt, [sc_leaf, name_leaf])
+    fmt_leaf = Leaf(token.NAME, "a", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [inner_node, fmt_leaf])
+
+    comment = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[inner_node],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    # The STANDALONE_COMMENT value (no trailing \n) should have \n appended
+    standalone = next(
+        c for c in parent_node.children if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    assert "# fmt: off\nx = 1\n# fmt: on\n" in standalone.value
+
+
+def test_stringify_node_standalone_comment_with_trailing_newline(mode: Mode) -> None:
+    """stringify_node returns STANDALONE_COMMENT value unchanged when already ending with newline."""
+    from black.comments import _handle_regular_fmt_block
+
+    sc_leaf = Leaf(STANDALONE_COMMENT, "# comment\n")
+    name_leaf = Leaf(token.NAME, "b")
+    inner_node = Node(syms.simple_stmt, [sc_leaf, name_leaf])
+    fmt_leaf = Leaf(token.NAME, "bb", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [inner_node, fmt_leaf])
+
+    comment = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[inner_node],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # The STANDALONE_COMMENT already ended with \n; value preserved as-is in output
+    assert "# comment\n" in standalone.value
+
+
+def test_stringify_node_non_standalone_leaf(mode: Mode) -> None:
+    """stringify_node returns str(n) for non-STANDALONE_COMMENT leaves."""
+    from black.comments import _handle_regular_fmt_block
+
+    # Mix: STANDALONE_COMMENT + regular NAME leaf
+    sc_leaf = Leaf(STANDALONE_COMMENT, "# sc")
+    regular_leaf = Leaf(token.NAME, "my_var")
+    inner_node = Node(syms.simple_stmt, [sc_leaf, regular_leaf])
+    fmt_leaf = Leaf(token.NAME, "x", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [inner_node, fmt_leaf])
+
+    comment = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[inner_node],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # The NAME leaf should appear stringified in the output
+    assert "my_var" in standalone.value
+
+
+def test_stringify_node_nested_node_with_standalone_comment(mode: Mode) -> None:
+    """stringify_node recursively processes children when n is a Node."""
+    from black.comments import _handle_regular_fmt_block
+
+    sc_inner = Leaf(STANDALONE_COMMENT, "# inner comment")
+    regular_leaf = Leaf(token.NAME, "inner_var")
+    nested_inner = Node(syms.simple_stmt, [sc_inner, regular_leaf])
+    outer_node = Node(syms.suite, [nested_inner])
+    fmt_leaf = Leaf(token.NAME, "cc", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [outer_node, fmt_leaf])
+
+    comment = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[outer_node],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # Nested node recursion should stringify both STANDALONE_COMMENT and NAME children
+    assert "# inner comment" in standalone.value
+    assert "inner_var" in standalone.value
+
+
 def test_generate_ignored_nodes_dedent_no_next_sibling_returns(mode: Mode) -> None:
     # Line 536: when the while loop reaches a DEDENT that has no next_sibling, it returns
     # without yielding that DEDENT.
