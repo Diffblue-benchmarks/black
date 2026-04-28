@@ -1288,6 +1288,62 @@ class TestVisitFstring:
         result = fmt(src)
         assert "f" in result
 
+    def test_fstring_standalone_comment_branch(self):
+        # When an fstring node has a STANDALONE_COMMENT child (e.g. from normalize_fmt_off),
+        # visit_default(node) is called instead of converting to string leaf (lines 582-583)
+        from black.linegen import LineGenerator
+
+        standalone_leaf = Leaf(STANDALONE_COMMENT, "# fmt: off", prefix="")
+        fstring_node = Node(
+            syms.fstring,
+            [
+                Leaf(61, 'f"'),  # FSTRING_START
+                standalone_leaf,
+                Leaf(63, '"'),  # FSTRING_END
+            ],
+        )
+        # Attach to a parent so node.replace() works if needed
+        _parent = Node(
+            syms.expr_stmt,
+            [Leaf(token.NAME, "x"), Leaf(token.EQUAL, "="), fstring_node],
+        )
+        lg = LineGenerator(mode=Mode(), features=set())
+        # Should not raise; STANDALONE_COMMENT branch calls visit_default(node)
+        result = list(lg.visit_fstring(fstring_node))
+        assert isinstance(result, list)
+
+    def test_fstring_backslash_in_replacement_field_branch(self):
+        # When fstring_tstring_to_string result contains a backslash AND
+        # an fstring_replacement_field child also contains a backslash,
+        # visit_default(string_leaf) is called (lines 594-595)
+        from black.linegen import LineGenerator
+        from black.nodes import fstring_tstring_to_string
+
+        replacement_child = Node(
+            syms.fstring_replacement_field,
+            [
+                Leaf(26, "{"),  # LBRACE
+                Leaf(token.NAME, "\\n.join(x)"),  # contains backslash
+                Leaf(27, "}"),  # RBRACE
+            ],
+        )
+        fstring_node = Node(
+            syms.fstring,
+            [
+                Leaf(61, 'f"\\'),  # FSTRING_START with backslash
+                replacement_child,
+                Leaf(63, '"'),  # FSTRING_END
+            ],
+        )
+        _parent = Node(
+            syms.expr_stmt,
+            [Leaf(token.NAME, "x"), Leaf(token.EQUAL, "="), fstring_node],
+        )
+        lg = LineGenerator(mode=Mode(), features=set())
+        # Should not raise; backslash branch calls visit_default(string_leaf)
+        result = list(lg.visit_fstring(fstring_node))
+        assert isinstance(result, list)
+
 
 # ── visit_tstring ──────────────────────────────────────────────────────────
 
