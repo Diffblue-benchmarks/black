@@ -1097,3 +1097,109 @@ def test_generate_ignored_nodes_dedent_no_next_sibling_returns(mode: Mode) -> No
     # simple_stmt(x=1) is yielded; DEDENT triggers early return (not yielded).
     assert len(result) == 1
     assert token.DEDENT not in [r.type for r in result if isinstance(r, Leaf)]
+
+
+# ---------------------------------------------------------------------------
+# _handle_regular_fmt_block: uncovered branches
+# ---------------------------------------------------------------------------
+
+
+def test_handle_regular_fmt_block_standalone_leaf_no_trailing_newline(
+    mode: Mode,
+) -> None:
+    """Lines 419-422: ignored_nodes contains a STANDALONE_COMMENT Leaf without trailing newline."""
+    from black.comments import _handle_regular_fmt_block
+
+    # sc_leaf is a direct STANDALONE_COMMENT Leaf (not wrapped in a Node)
+    sc_leaf = Leaf(STANDALONE_COMMENT, "# direct standalone comment")
+    fmt_leaf = Leaf(token.NAME, "after", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [sc_leaf, fmt_leaf])
+
+    comment_list = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment_list if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[sc_leaf],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # STANDALONE_COMMENT leaf value (no \n) gets \n appended before being joined
+    assert "# direct standalone comment" in standalone.value
+
+
+def test_handle_regular_fmt_block_node_stringify_with_standalone_and_regular_leaf(
+    mode: Mode,
+) -> None:
+    """Lines 431-443: Node has STANDALONE_COMMENT + regular leaf; stringify_node handles both."""
+    from black.comments import _handle_regular_fmt_block
+
+    # Node contains a STANDALONE_COMMENT leaf (no trailing \n) and a regular NAME leaf
+    sc_leaf = Leaf(STANDALONE_COMMENT, "# inner comment no newline")
+    regular_leaf = Leaf(token.NAME, "my_identifier")
+    inner_node = Node(syms.simple_stmt, [sc_leaf, regular_leaf])
+    fmt_leaf = Leaf(token.NAME, "z", prefix="\n# fmt: off\n")
+    parent_node = Node(syms.file_input, [inner_node, fmt_leaf])
+
+    comment_list = list_comments(fmt_leaf.prefix, is_endmarker=False, mode=mode)
+    proto = next(c for c in comment_list if "# fmt: off" in c.value)
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[inner_node],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[],
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # stringify_node adds \n to STANDALONE_COMMENT leaf; regular leaf is str(n)
+    assert "# inner comment no newline" in standalone.value
+    assert "my_identifier" in standalone.value
+
+
+def test_handle_regular_fmt_block_plain_leaf_with_nonempty_lines(
+    mode: Mode,
+) -> None:
+    """Lines 447, 458-460: plain NAME Leaf in ignored_nodes; lines param triggers prefix extraction."""
+    from black.comments import _handle_regular_fmt_block
+
+    # plain NAME leaf (not STANDALONE_COMMENT, not Node) -> hits else branch (line 447)
+    # prefix with \n -> triggers lines 459-460 when comment_lineno not in lines
+    plain_leaf = Leaf(token.NAME, "plain_var", prefix="    \n    ")
+    fmt_leaf = Leaf(token.NAME, "after")
+    fmt_leaf.lineno = 10  # comment_lineno = 10 - 0 = 10, not in (1, 5)
+    parent_node = Node(syms.file_input, [plain_leaf, fmt_leaf])
+
+    proto = ProtoComment(
+        type=token.COMMENT,
+        value="# fmt: off",
+        newlines=0,
+        consumed=10,
+        form_feed=False,
+        leading_whitespace="",
+    )
+
+    _handle_regular_fmt_block(
+        ignored_nodes=[plain_leaf],
+        comment=proto,
+        previous_consumed=0,
+        is_fmt_skip=False,
+        lines=[(1, 5)],  # comment_lineno=10 not in [1,5] -> triggers prefix extraction
+        leaf=fmt_leaf,
+    )
+    standalone = next(
+        c for c in parent_node.children
+        if isinstance(c, Leaf) and c.type == STANDALONE_COMMENT
+    )
+    # plain_var is stringified via else branch; fmt_off_prefix extracted from prefix with \n
+    assert "plain_var" in standalone.value
