@@ -437,3 +437,72 @@ def test_patched_main_is_callable() -> None:
     from blackd import patched_main
 
     assert callable(patched_main)
+
+
+# ---------------------------------------------------------------------------
+# handle: uncovered exception branches (lines 209-215)
+# ---------------------------------------------------------------------------
+
+
+def test_handle_source_ast_parse_error() -> None:
+    """Line 209-210: SourceASTParseError should return 400."""
+    from unittest.mock import AsyncMock, patch
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def _test():
+        app = make_app()
+        async with TestClient(TestServer(app)) as client:
+            with patch(
+                "blackd.format_code",
+                new=AsyncMock(side_effect=black.SourceASTParseError("ast mismatch")),
+            ):
+                resp = await client.post("/", data=b"x=1\n", headers={})
+                assert resp.status == 400
+                text = await resp.text()
+                assert "ast mismatch" in text
+
+    _run(_test())
+
+
+def test_handle_http_exception_reraised() -> None:
+    """Lines 211-212: web.HTTPException should be re-raised (not swallowed)."""
+    from unittest.mock import AsyncMock, patch
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def _test():
+        app = make_app()
+        async with TestClient(TestServer(app)) as client:
+            with patch(
+                "blackd.format_code",
+                new=AsyncMock(side_effect=web.HTTPNotFound()),
+            ):
+                # aiohttp converts the re-raised HTTPException into a proper response
+                resp = await client.post("/", data=b"x=1\n", headers={})
+                assert resp.status == 404
+
+    _run(_test())
+
+
+def test_handle_generic_exception_returns_500() -> None:
+    """Lines 213-215: unexpected Exception should return 500."""
+    from unittest.mock import AsyncMock, patch
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def _test():
+        app = make_app()
+        async with TestClient(TestServer(app)) as client:
+            with patch(
+                "blackd.format_code",
+                new=AsyncMock(side_effect=RuntimeError("unexpected failure")),
+            ):
+                resp = await client.post("/", data=b"x=1\n", headers={})
+                assert resp.status == 500
+                text = await resp.text()
+                assert "unexpected failure" in text
+
+    _run(_test())
