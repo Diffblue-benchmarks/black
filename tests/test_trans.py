@@ -6,12 +6,13 @@ import pytest
 from black import lib2to3_parse
 from black.linegen import LineGenerator
 from black.mode import Mode
-from black.rusty import Err
+from black.rusty import Err, Ok
 from black.trans import (
     CannotTransform,
     CustomSplit,
     CustomSplitMapMixin,
     StringMerger,
+    StringParenWrapper,
     StringParser,
     TErr,
     _toggle_fexpr_quotes,
@@ -35,6 +36,14 @@ def make_line(src: str) -> "object":
     lg = LineGenerator(mode=mode, features=[])
     lines = list(lg.visit(tree))
     return lines[0]
+
+
+def make_all_lines(src: str) -> list:
+    """Parse a source string and return all generated Lines."""
+    mode = Mode()
+    tree = lib2to3_parse(src)
+    lg = LineGenerator(mode=mode, features=[])
+    return list(lg.visit(tree))
 
 
 class TestTErr:
@@ -609,3 +618,159 @@ class TestStringParserNextState:
         leaves = [string_leaf, other_leaf]
         idx = parser.parse(leaves, 0)
         assert idx == 1
+
+
+class TestStringParenWrapperDoTransform:
+    """Tests for StringParenWrapper.do_transform covering the main transform paths."""
+
+    @pytest.fixture
+    def wrapper(self) -> StringParenWrapper:
+        return StringParenWrapper(line_length=88, normalize_strings=False)
+
+    def _string_idx(self, line: object) -> int:
+        """Return the index of the first STRING leaf in a line."""
+        for i, leaf in enumerate(line.leaves):  # type: ignore[attr-defined]
+            if leaf.type == token.STRING:
+                return i
+        raise ValueError("No STRING leaf in line")
+
+    def test_do_transform_assignment_yields_three_ok_lines(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # x = "hello world" — basic assignment path through do_transform
+        line = make_line('x = "hello world"\n')
+        string_idx = self._string_idx(line)
+        results = list(wrapper.do_transform(line, [string_idx]))
+        assert len(results) == 3
+        for result in results:
+            assert isinstance(result, Ok)
+
+    def test_do_transform_assignment_first_line_ends_with_lpar(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # First yielded line should end with LPAR after the assignment
+        line = make_line('x = "hello world"\n')
+        string_idx = self._string_idx(line)
+        results = list(wrapper.do_transform(line, [string_idx]))
+        first_line = results[0].ok()
+        assert first_line is not None
+        assert first_line.leaves[-1].type == token.LPAR
+
+    def test_do_transform_assignment_middle_line_has_string(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # Middle yielded line should contain the original string value
+        line = make_line('x = "hello world"\n')
+        string_idx = self._string_idx(line)
+        results = list(wrapper.do_transform(line, [string_idx]))
+        middle_line = results[1].ok()
+        assert middle_line is not None
+        string_leaves = [l for l in middle_line.leaves if l.type == token.STRING]
+        assert len(string_leaves) == 1
+        assert string_leaves[0].value == '"hello world"'
+
+    def test_do_transform_assignment_last_line_ends_with_rpar(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # Last yielded line should end with RPAR
+        line = make_line('x = "hello world"\n')
+        string_idx = self._string_idx(line)
+        results = list(wrapper.do_transform(line, [string_idx]))
+        last_line = results[2].ok()
+        assert last_line is not None
+        assert last_line.leaves[-1].type == token.RPAR
+
+    def test_do_transform_trailing_comma_last_line_has_comma(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # "string", — trailing comma tuple match: last line should contain COMMA
+        line = make_line('"hello world",\n')
+        string_idx = self._string_idx(line)
+        results = list(wrapper.do_transform(line, [string_idx]))
+        assert len(results) == 3
+        last_line = results[2].ok()
+        assert last_line is not None
+        leaf_types = [l.type for l in last_line.leaves]
+        assert token.COMMA in leaf_types
+
+    def test_do_transform_trailing_comma_no_old_parens_insert_path(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # "string", — string is at index 0, no LPAR in left_leaves,
+        # so insert_str_child is used for LPAR and RPAR (not replace_child)
+        line = make_line('"hello world",\n')
+        string_idx = self._string_idx(line)
+        # string_idx == 0, so left_leaves is empty, old_parens_exist = False
+        assert string_idx == 0
+        results = list(wrapper.do_transform(line, [string_idx]))
+        first_line = results[0].ok()
+        assert first_line is not None
+        # First line: just the LPAR
+        assert first_line.leaves[-1].type == token.LPAR
+
+    def test_do_transform_return_statement_yields_three_lines(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # return "string" inside a function — tests return statement path
+        all_lines = make_all_lines('def f():\n    return "hello world"\n')
+        return_line = next(
+            l for l in all_lines if any(leaf.value == "return" for leaf in l.leaves)
+        )
+        string_idx = self._string_idx(return_line)
+        results = list(wrapper.do_transform(return_line, [string_idx]))
+        assert len(results) == 3
+        first_line = results[0].ok()
+        assert first_line is not None
+        # First line ends with LPAR; "return" keyword should appear in it
+        leaf_values = [l.value for l in first_line.leaves]
+        assert "return" in leaf_values
+        assert first_line.leaves[-1].type == token.LPAR
+
+    def test_do_transform_return_statement_middle_has_string(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        all_lines = make_all_lines('def f():\n    return "hello world"\n')
+        return_line = next(
+            l for l in all_lines if any(leaf.value == "return" for leaf in l.leaves)
+        )
+        string_idx = self._string_idx(return_line)
+        results = list(wrapper.do_transform(return_line, [string_idx]))
+        middle_line = results[1].ok()
+        assert middle_line is not None
+        string_leaves = [l for l in middle_line.leaves if l.type == token.STRING]
+        assert len(string_leaves) == 1
+        assert string_leaves[0].value == '"hello world"'
+
+    def test_do_transform_assert_error_for_multiple_indices(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # Passing multiple string indices triggers AssertionError
+        line = make_line('x = "hello world"\n')
+        string_idx = self._string_idx(line)
+        with pytest.raises(AssertionError):
+            list(wrapper.do_transform(line, [string_idx, string_idx]))
+
+    def test_do_transform_lambda_dict_rpar_branch(
+        self, wrapper: StringParenWrapper
+    ) -> None:
+        # Dict assignment with lambda value: "key": (lambda x: "value")
+        # This exercises the elif right_leaves[-1].type == RPAR branch (the
+        # invisible RPAR matching invisible LPAR, which fails the inner lambda
+        # condition but still exercises lines 2307–2319 of do_transform).
+        all_lines = make_all_lines(
+            'class C:\n    d = {"key": (lambda x: "value"),}\n'
+        )
+        lambda_line = next(
+            l for l in all_lines if any(leaf.value == "lambda" for leaf in l.leaves)
+        )
+        # Pick the string value (last STRING leaf — "value", not "key")
+        string_leaves = [
+            (i, leaf)
+            for i, leaf in enumerate(lambda_line.leaves)
+            if leaf.type == token.STRING
+        ]
+        string_idx = string_leaves[-1][0]
+        results = list(wrapper.do_transform(lambda_line, [string_idx]))
+        assert len(results) == 3
+        for result in results:
+            assert isinstance(result, Ok)
