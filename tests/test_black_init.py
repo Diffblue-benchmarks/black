@@ -683,3 +683,32 @@ class TestContainsAsexpr:
         leaf = Leaf(token.NAME, "x")
         result = _contains_asexpr(leaf)
         assert result is False
+
+    def test_asexpr_test_node_returns_true(self) -> None:
+        # Parse a with-as statement; the 'open(...) as x' part is an asexpr_test node
+        tree = lib2to3_parse("with open('f') as x:\n    pass\n")
+        # file_input -> with_stmt -> asexpr_test is children[1]
+        with_stmt = tree.children[0]
+        asexpr_node = with_stmt.children[1]
+        assert asexpr_node.type == black.syms.asexpr_test
+        assert _contains_asexpr(asexpr_node) is True
+
+    def test_atom_with_asexpr_test_inside_returns_true(self) -> None:
+        # Parse a parenthesized with-as: 'with (open(...) as x):' creates an
+        # atom node (LPAR, asexpr_test, RPAR) as the with target
+        tree = lib2to3_parse("with (open('f') as x):\n    pass\n")
+        with_stmt = tree.children[0]
+        atom_node = with_stmt.children[1]
+        assert atom_node.type == black.syms.atom
+        assert len(atom_node.children) == 3
+        assert _contains_asexpr(atom_node) is True
+
+    def test_atom_with_testlist_gexp_containing_asexpr_returns_true(self) -> None:
+        # Parse a parenthesized multi-target with: atom contains testlist_gexp of asexpr_test nodes
+        tree = lib2to3_parse("with (open('a') as x, open('b') as y):\n    pass\n")
+        with_stmt = tree.children[0]
+        atom_node = with_stmt.children[1]
+        assert atom_node.type == black.syms.atom
+        # Middle child is testlist_gexp
+        assert atom_node.children[1].type == black.syms.testlist_gexp
+        assert _contains_asexpr(atom_node) is True
