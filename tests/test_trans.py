@@ -25,6 +25,7 @@ from black.trans import (
     is_valid_index_factory,
     iter_fexpr_spans,
 )
+from black.nodes import syms
 from blib2to3.pgen2 import token
 from blib2to3.pytree import Leaf, Node
 
@@ -893,4 +894,110 @@ class TestStringParenWrapperDictOrLambdaMatch:
 
         leaf = _Leaf(token.NAME, "x")
         result = StringParenWrapper._dict_or_lambda_match([leaf])
+        assert result is None
+
+
+class TestStringParenWrapperAssignMatch:
+    """Tests for StringParenWrapper._assign_match covering uncovered lines."""
+
+    def test_assign_match_simple_assignment_returns_string_idx(self) -> None:
+        # x = "hello" — basic assignment; _assign_match should return string_idx
+        line = make_line('x = "hello"\n')
+        LL = line.leaves
+        result = StringParenWrapper._assign_match(LL)
+        assert result is not None
+        assert LL[result].type == token.STRING
+
+    def test_assign_match_plusequal_returns_string_idx(self) -> None:
+        # x += "hello" — augmented assignment with PLUSEQUAL
+        line = make_line('x += "hello"\n')
+        LL = line.leaves
+        result = StringParenWrapper._assign_match(LL)
+        assert result is not None
+        assert LL[result].type == token.STRING
+
+    def test_assign_match_non_string_rhs_returns_none(self) -> None:
+        # x = 123 — rhs is NUMBER, not STRING; should return None
+        line = make_line("x = 123\n")
+        LL = line.leaves
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_first_leaf_not_name_returns_none(self) -> None:
+        # STRING as first leaf — LL[0].type != NAME, condition fails
+        parent = Node(syms.expr_stmt, [])
+        first = Leaf(token.STRING, '"key"')
+        parent.append_child(first)
+        LL = [first, Leaf(token.EQUAL, "="), Leaf(token.STRING, '"value"')]
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_no_parent_returns_none(self) -> None:
+        # Orphan leaf with no parent — parent_type returns None, condition fails
+        orphan = Leaf(token.NAME, "x")
+        LL = [orphan, Leaf(token.EQUAL, "="), Leaf(token.STRING, '"hello"')]
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_wrong_parent_type_returns_none(self) -> None:
+        # LL[0] parent is return_stmt — not in [expr_stmt, argument, power]
+        parent = Node(syms.return_stmt, [])
+        name_leaf = Leaf(token.NAME, "x")
+        parent.append_child(name_leaf)
+        LL = [name_leaf, Leaf(token.EQUAL, "="), Leaf(token.STRING, '"hello"')]
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_no_equal_token_returns_none(self) -> None:
+        # NAME followed only by NAME — no EQUAL/PLUSEQUAL found, returns None
+        parent = Node(syms.expr_stmt, [])
+        name_leaf = Leaf(token.NAME, "x")
+        parent.append_child(name_leaf)
+        LL = [name_leaf, Leaf(token.NAME, "y")]
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_argument_parent_with_comma_returns_string_idx(
+        self,
+    ) -> None:
+        # Argument node: x="hello", — parent=argument, comma after string
+        # Covers the `idx += 1` branch (line 2154)
+        arg_node = Node(syms.argument, [])
+        name_leaf = Leaf(token.NAME, "x")
+        equal_leaf = Leaf(token.EQUAL, "=")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        arg_node.append_child(name_leaf)
+        arg_node.append_child(equal_leaf)
+        arg_node.append_child(string_leaf)
+        comma_leaf = Leaf(token.COMMA, ",")
+        LL = [name_leaf, equal_leaf, string_leaf, comma_leaf]
+        result = StringParenWrapper._assign_match(LL)
+        assert result == 2
+        assert LL[result].type == token.STRING
+
+    def test_assign_match_argument_comma_then_more_leaves_returns_none(
+        self,
+    ) -> None:
+        # Argument: x="hello", extra — comma is consumed but extra leaf remains
+        arg_node = Node(syms.argument, [])
+        name_leaf = Leaf(token.NAME, "x")
+        equal_leaf = Leaf(token.EQUAL, "=")
+        string_leaf = Leaf(token.STRING, '"hello"')
+        arg_node.append_child(name_leaf)
+        arg_node.append_child(equal_leaf)
+        arg_node.append_child(string_leaf)
+        extra_leaf = Leaf(token.NAME, "extra")
+        LL = [name_leaf, equal_leaf, string_leaf, Leaf(token.COMMA, ","), extra_leaf]
+        result = StringParenWrapper._assign_match(LL)
+        assert result is None
+
+    def test_assign_match_extra_leaf_after_string_returns_none(self) -> None:
+        # expr_stmt: x = "hello" + something — extra leaf after string, returns None
+        parent = Node(syms.expr_stmt, [])
+        name_leaf = Leaf(token.NAME, "x")
+        parent.append_child(name_leaf)
+        string_leaf = Leaf(token.STRING, '"hello"')
+        extra_leaf = Leaf(token.NAME, "extra")
+        LL = [name_leaf, Leaf(token.EQUAL, "="), string_leaf, extra_leaf]
+        result = StringParenWrapper._assign_match(LL)
         assert result is None
