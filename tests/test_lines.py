@@ -2,7 +2,7 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
-from black.mode import Mode
+from black.mode import Mode, Preview
 from black.lines import (
     Line,
     LinesBlock,
@@ -1975,3 +1975,126 @@ class TestEmptyLineTrackerLineIsModuleDocstring:
 
         result = tracker._line_is_module_docstring(self._make_plain_line())
         assert result is True
+
+
+class TestEmptyLineTrackerMaybeEmptyLinesUncovered:
+    """Tests targeting uncovered lines in EmptyLineTracker.maybe_empty_lines."""
+
+    def _make_docstring_line(self) -> Line:
+        """Create a Line with a single module-level docstring leaf."""
+        tree = lib2to3_parse('"""module docstring"""\n')
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+        string_leaves = [lf for lf in leaves if lf.type == token.STRING]
+        return make_line(leaves=[string_leaves[0]])
+
+    def _make_comment_line(self) -> Line:
+        """Create a standalone comment line (is_comment == True)."""
+        leaf = make_leaf(STANDALONE_COMMENT, "# comment")
+        return make_line(leaves=[leaf])
+
+    def _make_plain_line(self) -> Line:
+        """Create a plain name line (not class, not def, not comment)."""
+        leaf = make_leaf(token.NAME, "x")
+        leaf.prefix = ""
+        return make_line(leaves=[leaf])
+
+    def _make_decorated_def_line(self) -> Line:
+        """Create a def line whose first leaf is inside a decorated node."""
+        tree = lib2to3_parse("@deco\ndef foo(): pass\n")
+        funcdef = find_node(tree, syms.funcdef)
+        assert funcdef is not None
+        def_line = make_line()
+        for leaf in funcdef.leaves():
+            def_line.leaves.append(leaf)
+        return def_line
+
+    def test_module_docstring_sets_before_to_one(self) -> None:
+        # Line 845: before is set to 1 when _line_is_module_docstring returns True
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+
+        # Manually set previous_block to a docstring block with no ancestor blocks
+        docstring_line = self._make_docstring_line()
+        docstring_block = LinesBlock(
+            mode=mode,
+            previous_block=None,
+            original_line=docstring_line,
+        )
+        tracker.previous_block = docstring_block
+        # Set previous_line so _maybe_empty_lines does not return early
+        tracker.previous_line = self._make_plain_line()
+
+        plain_line = self._make_plain_line()
+        block = tracker.maybe_empty_lines(plain_line)
+
+        # _line_is_module_docstring returns True, so before must be forced to 1
+        assert block.before == 1
+
+    def test_comment_line_sets_semantic_leading_comment_when_no_previous_line(
+        self,
+    ) -> None:
+        # Lines 858, 864: semantic_leading_comment is set when current line is a comment
+        # and previous_line is None (first processed line)
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+        assert tracker.previous_line is None
+
+        comment_line = self._make_comment_line()
+        block = tracker.maybe_empty_lines(comment_line)
+
+        # previous_line was None → inner condition is True → semantic_leading_comment set
+        assert tracker.semantic_leading_comment is block
+
+    def test_comment_after_plain_line_sets_semantic_leading_comment(self) -> None:
+        # Lines 858, 864: semantic_leading_comment is set when previous_line is not
+        # a decorator and not a comment (covers the full inner condition at line 858)
+        mode = make_mode()
+        tracker = EmptyLineTracker(mode=mode)
+
+        # First call: establish a plain previous_line
+        tracker.maybe_empty_lines(self._make_plain_line())
+
+        # Second call: comment line; previous_line is plain (not decorator, not comment)
+        comment_line = self._make_comment_line()
+        block = tracker.maybe_empty_lines(comment_line)
+
+        assert tracker.semantic_leading_comment is block
+
+    def test_pyi_overload_mode_decorated_def_sets_pyi_previous_decorated_func(
+        self,
+    ) -> None:
+        # Lines 876-885: _pyi_previous_decorated_func is populated in pyi+preview mode
+        # when current_line is a decorated def
+        mode = make_mode(is_pyi=True, preview=True)
+        assert Preview.pyi_overload_group_blank_lines in mode
+        tracker = EmptyLineTracker(mode=mode)
+
+        def_line = self._make_decorated_def_line()
+        tracker.maybe_empty_lines(def_line)
+
+        assert tracker._pyi_previous_decorated_func is not None
+        assert tracker._pyi_previous_decorated_func.name == "foo"
+        assert tracker._pyi_previous_decorated_func.is_multi is False
+
+    def test_pyi_overload_mode_second_same_name_def_sets_is_multi(self) -> None:
+        # Lines 879-885: is_multi becomes True on second decorated def with same name
+        mode = make_mode(is_pyi=True, preview=True)
+        tracker = EmptyLineTracker(mode=mode)
+
+        tracker.maybe_empty_lines(self._make_decorated_def_line())
+        tracker.maybe_empty_lines(self._make_decorated_def_line())
+
+        assert tracker._pyi_previous_decorated_func is not None
+        assert tracker._pyi_previous_decorated_func.is_multi is True
+
+    def test_pyi_overload_mode_plain_line_covers_elif_reset_branch(self) -> None:
+        # Lines 891, 910: the elif branch in the overload-groups block is taken when
+        # current_line is not a decorator and not a comment in pyi+preview mode
+        mode = make_mode(is_pyi=True, preview=True)
+        tracker = EmptyLineTracker(mode=mode)
+
+        plain_line = self._make_plain_line()
+        tracker.maybe_empty_lines(plain_line)
+
+        # The elif resets _pyi_previous_decorated_func to None
+        assert tracker._pyi_previous_decorated_func is None
