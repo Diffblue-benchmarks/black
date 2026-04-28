@@ -223,6 +223,29 @@ class TestFormatStr:
         result = format_str("", mode=mode)
         assert result == ""
 
+    def test_format_with_lines_parameter_formats_targeted_lines(self) -> None:
+        # Hits sanitized_lines path (line 1244)
+        mode = Mode()
+        src = "x=1\n"
+        result = format_str(src, mode=mode, lines=[(1, 1)])
+        assert result == "x = 1\n"
+
+    def test_format_with_lines_out_of_range_returns_src_unchanged(self) -> None:
+        # sanitized_lines returns empty when all ranges are beyond line count (lines 1244-1246)
+        mode = Mode()
+        src = "x=1\n"
+        # Line 100 is far beyond the single-line source; sanitized_lines returns []
+        result = format_str(src, mode=mode, lines=[(100, 200)])
+        assert result == src
+
+    def test_format_with_lines_adjusts_lines_on_second_pass(self) -> None:
+        # When lines is provided and src changes, adjusted_lines is called (line 1253)
+        mode = Mode()
+        # Unformatted code that will change after first pass
+        src = "x=1\ny=2\n"
+        result = format_str(src, mode=mode, lines=[(1, 2)])
+        assert result == "x = 1\ny = 2\n"
+
 
 class TestFormatFileContents:
     def test_formats_content(self) -> None:
