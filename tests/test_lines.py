@@ -1903,3 +1903,75 @@ class TestMaybeEmptyLinesCoverage:
         code = "class Foo:\n    def method(self) -> None: ...\n    attr: int\n"
         result = format_str(code, mode=mode)
         assert "attr: int" in result
+
+
+class TestEmptyLineTrackerLineIsModuleDocstring:
+    """Tests for EmptyLineTracker._line_is_module_docstring targeting lines 927-930."""
+
+    def _make_docstring_line(self) -> Line:
+        """Create a Line with a single module-level docstring leaf."""
+        tree = lib2to3_parse('"""module docstring"""\n')
+        leaves = [n for n in tree.pre_order() if isinstance(n, Leaf)]
+        string_leaves = [l for l in leaves if l.type == token.STRING]
+        return make_line(leaves=[string_leaves[0]])
+
+    def _make_comment_line(self) -> Line:
+        """Create a standalone comment line (is_comment == True)."""
+        leaf = make_leaf(STANDALONE_COMMENT, "# comment")
+        return make_line(leaves=[leaf])
+
+    def _make_plain_line(self) -> Line:
+        """Create a plain name line (not class, not def, not comment)."""
+        leaf = make_leaf(token.NAME, "x")
+        return make_line(leaves=[leaf])
+
+    def test_returns_true_when_no_previous_previous_block(self) -> None:
+        # Lines 927, 930: while condition is False immediately (previous_block is None),
+        # so the loop body is never entered and we fall through to return True.
+        docstring_block = LinesBlock(
+            mode=make_mode(),
+            previous_block=None,
+            original_line=self._make_docstring_line(),
+        )
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker.previous_block = docstring_block
+
+        result = tracker._line_is_module_docstring(self._make_plain_line())
+        assert result is True
+
+    def test_returns_false_when_previous_previous_block_is_not_comment(self) -> None:
+        # Lines 927, 928, 929: previous_block.previous_block exists but is not a comment.
+        non_comment_block = LinesBlock(
+            mode=make_mode(),
+            previous_block=None,
+            original_line=self._make_plain_line(),
+        )
+        docstring_block = LinesBlock(
+            mode=make_mode(),
+            previous_block=non_comment_block,
+            original_line=self._make_docstring_line(),
+        )
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker.previous_block = docstring_block
+
+        result = tracker._line_is_module_docstring(self._make_plain_line())
+        assert result is False
+
+    def test_returns_true_when_all_previous_blocks_are_comments(self) -> None:
+        # Lines 927, 928, 930: while loop iterates but all previous blocks are comments,
+        # so we fall through to return True.
+        comment_block = LinesBlock(
+            mode=make_mode(),
+            previous_block=None,
+            original_line=self._make_comment_line(),
+        )
+        docstring_block = LinesBlock(
+            mode=make_mode(),
+            previous_block=comment_block,
+            original_line=self._make_docstring_line(),
+        )
+        tracker = EmptyLineTracker(mode=make_mode())
+        tracker.previous_block = docstring_block
+
+        result = tracker._line_is_module_docstring(self._make_plain_line())
+        assert result is True
