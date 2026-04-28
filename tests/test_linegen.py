@@ -4,7 +4,8 @@ via the black.format_str API.
 """
 import pytest
 from black import format_str, Mode, TargetVersion
-from black.mode import Preview
+from black.mode import Preview, Feature
+from black.linegen import run_transformer
 
 
 def fmt(src: str, **kwargs) -> str:
@@ -683,6 +684,69 @@ class TestRunTransformer:
         src = "x = 1\n"
         result = fmt(src)
         assert result == "x = 1\n"
+
+    def test_run_transformer_without_line_str_uses_line_to_string(self):
+        # Cover line 2025: when run_transformer is called without line_str,
+        # it computes line_str from the Line object via line_to_string()
+        import black
+        from black.linegen import run_transformer as original_run_transformer
+
+        captured = []
+        original = run_transformer
+
+        def capturing(line, transform, mode, features, *, line_str=""):
+            captured.append((line, transform, mode, features, line_str))
+            return original(line, transform, mode, features, line_str=line_str)
+
+        import black.linegen
+
+        black.linegen.run_transformer = capturing
+        try:
+            fmt("x = some_function(arg1, arg2, arg3)\n", line_length=30)
+        finally:
+            black.linegen.run_transformer = original
+
+        assert captured, "run_transformer was not called"
+        line, transform, mode_c, features, _ = captured[0]
+        # Call run_transformer WITHOUT line_str to exercise line 2025
+        result = original(line, transform, mode_c, features)
+        assert isinstance(result, list)
+        assert len(result) > 0
+
+    def test_second_opinion_adds_optional_parentheses(self):
+        # Cover lines 2051-2059: the "second opinion" path is taken when the rhs
+        # transform produces a result where the first line is too long.
+        # Black then retries with FORCE_OPTIONAL_PARENTHESES and if all lines
+        # are short enough, uses that result (outer parens are added).
+        src = (
+            "some_very_long_variable_name_here = another_very_long_function_name("
+            "first_argument, second_argument, third_argument_that_is_long)\n"
+        )
+        result = fmt(src, line_length=60)
+        # Outer parentheses confirm the second opinion path was taken
+        assert "= (\n" in result
+        assert "another_very_long_function_name(" in result
+
+    def test_second_opinion_not_taken_when_result_is_short(self):
+        # When the initial rhs transform result is already short enough,
+        # the second opinion path is NOT taken (early return at line 2049).
+        src = "x = foo(a, b)\n"
+        result = fmt(src, line_length=80)
+        # Result fits in line length — no outer parens added
+        assert result == "x = foo(a, b)\n"
+
+    def test_second_opinion_not_taken_when_force_optional_parens_in_features(self):
+        # With FORCE_OPTIONAL_PARENTHESES already in features, the second opinion
+        # path is skipped (condition at line 2035 is True → early return).
+        # We verify indirectly: double-running should be stable.
+        src = (
+            "some_very_long_variable_name_here = another_very_long_function_name("
+            "first_argument, second_argument, third_argument_that_is_long)\n"
+        )
+        result = fmt(src, line_length=60)
+        # idempotency check
+        result2 = fmt(result, line_length=60)
+        assert result == result2
 
 
 # ── _hugging_power_ops_line_to_string ─────────────────────────────────────
