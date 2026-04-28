@@ -1424,3 +1424,66 @@ class TestGetIllegalSplitIndices:
         result = splitter._get_illegal_split_indices('f"a {x} b {y} c"')
         assert 4 in result  # {x} starts at 4
         assert 10 in result  # {y} starts at 10
+
+
+class TestIterNameescapeSlices:
+    """Direct tests for StringSplitter._iter_nameescape_slices covering uncovered lines."""
+
+    @pytest.fixture
+    def splitter(self) -> StringSplitter:
+        return StringSplitter(line_length=88, normalize_strings=True)
+
+    def test_no_nameescape_yields_nothing(self, splitter: StringSplitter) -> None:
+        # String with no backslash — loop runs but yields nothing (covers lines 1755-1757,
+        # 1761-1763: condition on 1761 is True for every non-backslash char)
+        result = list(splitter._iter_nameescape_slices('"hello world"'))
+        assert result == []
+
+    def test_backslash_not_followed_by_n_yields_nothing(
+        self, splitter: StringSplitter
+    ) -> None:
+        # \t — backslash followed by 't', not 'N'; c != "N" → condition on 1761 is True
+        # Covers lines 1758-1763 (backslash toggles flag, next char is not N)
+        result = list(splitter._iter_nameescape_slices('"hello\\tworld"'))
+        assert result == []
+
+    def test_single_nameescape_yields_one_tuple(self, splitter: StringSplitter) -> None:
+        # \N{SNOWMAN} — unescaped backslash before N triggers the inner loop
+        # Covers lines 1755-1770, 1775 (yield begin, end)
+        # In the string '"\\N{SNOWMAN}"', \N starts at index 1, } is at index 10
+        string = '"\\N{SNOWMAN}"'
+        result = list(splitter._iter_nameescape_slices(string))
+        assert len(result) == 1
+        begin, end = result[0]
+        assert begin == 1  # position of backslash
+        assert string[end] == "}"
+
+    def test_escaped_backslash_before_n_yields_nothing(
+        self, splitter: StringSplitter
+    ) -> None:
+        # \\N{SNOWMAN} — the first backslash escapes the second, so N is not \N
+        # Covers lines 1758-1760 twice (first backslash sets flag, second unsets it),
+        # then 1761-1763 (previous_was_unescaped_backslash is False before N)
+        string = '"\\\\N{SNOWMAN}"'
+        result = list(splitter._iter_nameescape_slices(string))
+        assert result == []
+
+    def test_multiple_nameescapes_yields_multiple_tuples(
+        self, splitter: StringSplitter
+    ) -> None:
+        # Two \N{...} expressions — inner loop runs twice, yielding two tuples
+        # Covers the full loop body twice including lines 1766-1770, 1775
+        string = '"\\N{SNOWMAN} \\N{SNOWMAN}"'
+        result = list(splitter._iter_nameescape_slices(string))
+        assert len(result) == 2
+        for begin, end in result:
+            assert string[begin] == "\\"
+            assert string[end] == "}"
+
+    def test_malformed_nameescape_raises_runtime_error(
+        self, splitter: StringSplitter
+    ) -> None:
+        # \N{ with no closing } — inner for loop exhausts iterator, else branch raises
+        # Covers lines 1766-1768, 1774 (RuntimeError)
+        with pytest.raises(RuntimeError, match="LOGIC ERROR"):
+            list(splitter._iter_nameescape_slices('"\\N{SNOWMAN"'))
