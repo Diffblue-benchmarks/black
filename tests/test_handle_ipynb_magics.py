@@ -406,6 +406,30 @@ def test_get_token_not_in_existing_tokens():
     assert token not in existing
 
 
+def test_get_token_retries_when_collision_in_src():
+    # Cover while-loop body (lines 222-223): first token collides with src
+    magic = "%matplotlib"
+    collision_token = "x" * len(magic)
+    unique_token = "y" * len(magic)
+    src = collision_token  # first generated token is already present in src
+    with patch("black.handle_ipynb_magics.create_token") as mock_create:
+        mock_create.side_effect = [collision_token, unique_token]
+        token = get_token(src, magic)
+    assert token == unique_token
+    assert mock_create.call_count == 2
+
+
+def test_get_token_raises_after_100_retries():
+    # Cover lines 224-225: AssertionError after > 100 retries
+    magic = "%matplotlib"
+    collision_token = "x" * len(magic)
+    src = collision_token  # every generated token collides
+    with patch("black.handle_ipynb_magics.create_token") as mock_create:
+        mock_create.return_value = collision_token
+        with pytest.raises(AssertionError, match="INTERNAL ERROR"):
+            get_token(src, magic)
+
+
 # ---- replace_cell_magics ----
 
 
