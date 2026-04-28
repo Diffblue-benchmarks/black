@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import Mock, patch
 from black import format_str, Mode, TargetVersion
 from black.mode import Preview, Feature
-from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise, _prefer_split_rhs_oop_over_rhs
+from black.linegen import run_transformer, _is_atom_multiline, standalone_comment_split, CannotSplit, _ensure_trailing_comma, bracket_split_succeeded_or_raise, _prefer_split_rhs_oop_over_rhs, _maybe_split_omitting_optional_parens
 from black.lines import Line
 from black.nodes import syms, STANDALONE_COMMENT
 from blib2to3.pytree import Leaf, Node
@@ -1610,3 +1610,91 @@ class TestPreferSplitRhsOopOverRhs:
         rhs = self._make_rhs(head=self._make_line(leaves=leaves))
         result = _prefer_split_rhs_oop_over_rhs(rhs_oop, rhs, Mode())
         assert result is False
+
+
+# ── _maybe_split_omitting_optional_parens ─────────────────────────────────
+
+class TestMaybeSplitOmittingOptionalParens:
+    """Tests for _maybe_split_omitting_optional_parens - exception handling branches."""
+
+    def _make_bracket(self, leaf_type: int) -> Mock:
+        bracket = Mock()
+        bracket.type = leaf_type
+        bracket.value = ""  # invisible/optional bracket
+        bracket.parent = Mock()
+        bracket.parent.parent = Mock()
+        bracket.parent.parent.type = 9999  # not dictsetmaker
+        return bracket
+
+    def _make_rhs(self) -> Mock:
+        rhs = Mock()
+        rhs.opening_bracket = self._make_bracket(token.LPAR)
+        rhs.closing_bracket = self._make_bracket(token.RPAR)
+        rhs.head = Mock()
+        rhs.body = Mock()
+        rhs.tail = Mock()
+        return rhs
+
+    def _make_line(self, is_chained_assignment: bool = False) -> Mock:
+        line = Mock()
+        line.is_import = False
+        line.is_chained_assignment = is_chained_assignment
+        return line
+
+    @patch("black.linegen.ensure_visible")
+    @patch("black.linegen.can_omit_invisible_parens", return_value=True)
+    @patch("black.linegen._first_right_hand_split", side_effect=CannotSplit("test"))
+    def test_chained_assignment_passes_silently(
+        self, mock_split, mock_omit, mock_visible
+    ):
+        # Lines 1092, 1094, 1095: CannotSplit raised, is_chained_assignment=True
+        # → exception is silently swallowed and rhs parts are yielded
+        rhs = self._make_rhs()
+        line = self._make_line(is_chained_assignment=True)
+        results = list(_maybe_split_omitting_optional_parens(rhs, line, Mode()))
+        assert mock_visible.call_count == 2
+        assert len(results) == 3
+
+    @patch("black.linegen.ensure_visible")
+    @patch("black.linegen.is_line_short_enough", return_value=False)
+    @patch("black.linegen.can_be_split", return_value=False)
+    @patch("black.linegen.can_omit_invisible_parens", return_value=True)
+    @patch("black.linegen._first_right_hand_split", side_effect=CannotSplit("test"))
+    def test_body_too_long_raises_cannot_split(
+        self, mock_split, mock_omit, mock_can_be_split, mock_short, mock_visible
+    ):
+        # Lines 1097, 1107: body can't be split and isn't short enough → CannotSplit
+        rhs = self._make_rhs()
+        line = self._make_line(is_chained_assignment=False)
+        with pytest.raises(CannotSplit, match="Splitting failed"):
+            list(_maybe_split_omitting_optional_parens(rhs, line, Mode()))
+
+    @patch("black.linegen.ensure_visible")
+    @patch("black.linegen.can_be_split", return_value=True)
+    @patch("black.linegen.can_omit_invisible_parens", return_value=True)
+    @patch("black.linegen._first_right_hand_split", side_effect=CannotSplit("test"))
+    def test_multiline_strings_in_head_raises_cannot_split(
+        self, mock_split, mock_omit, mock_can_be_split, mock_visible
+    ):
+        # Lines 1111, 1115: head contains multiline strings → CannotSplit
+        rhs = self._make_rhs()
+        rhs.head.contains_multiline_strings.return_value = True
+        rhs.tail.contains_multiline_strings.return_value = False
+        line = self._make_line(is_chained_assignment=False)
+        with pytest.raises(CannotSplit, match="multiline strings"):
+            list(_maybe_split_omitting_optional_parens(rhs, line, Mode()))
+
+    @patch("black.linegen.ensure_visible")
+    @patch("black.linegen.can_be_split", return_value=True)
+    @patch("black.linegen.can_omit_invisible_parens", return_value=True)
+    @patch("black.linegen._first_right_hand_split", side_effect=CannotSplit("test"))
+    def test_multiline_strings_in_tail_raises_cannot_split(
+        self, mock_split, mock_omit, mock_can_be_split, mock_visible
+    ):
+        # Line 1113: tail contains multiline strings → CannotSplit
+        rhs = self._make_rhs()
+        rhs.head.contains_multiline_strings.return_value = False
+        rhs.tail.contains_multiline_strings.return_value = True
+        line = self._make_line(is_chained_assignment=False)
+        with pytest.raises(CannotSplit, match="multiline strings"):
+            list(_maybe_split_omitting_optional_parens(rhs, line, Mode()))
