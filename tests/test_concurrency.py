@@ -3,13 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from black import WriteBack
-from black.concurrency import cancel, maybe_use_uvloop, reformat_many, shutdown
+from black.concurrency import (
+    cancel,
+    maybe_use_uvloop,
+    reformat_many,
+    schedule_formatting,
+    shutdown,
+)
 from black.mode import Mode
 from black.report import Changed, Report
 
@@ -231,3 +239,243 @@ def test_reformat_many_windows_workers_cap(tmp_path: Path) -> None:
             workers=100,
         )
     assert report.return_code in (0, 1)
+
+
+def test_schedule_formatting_reports_cached_sources(tmp_path: Path) -> None:
+    """schedule_formatting calls report.done(CACHED) for cached sources (line 166)."""
+    src_file = tmp_path / "src.py"
+    src_file.write_text("x = 1\n")
+    cached_file = tmp_path / "cached.py"
+    cached_file.write_text("y = 1\n")
+    mode = Mode()
+    report = Report()
+
+    mock_cache = MagicMock()
+    # filtered_cached returns empty remaining sources and one cached source
+    mock_cache.filtered_cached.return_value = (set(), frozenset({cached_file}))
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch("black.concurrency.Cache.read", return_value=mock_cache):
+        with patch.object(report, "done") as mock_done:
+            try:
+                loop.run_until_complete(
+                    schedule_formatting(
+                        sources={src_file},
+                        fast=False,
+                        write_back=WriteBack.NO,
+                        mode=mode,
+                        report=report,
+                        loop=loop,
+                        executor=executor,
+                        no_cache=False,
+                    )
+                )
+            finally:
+                executor.shutdown(wait=False)
+                loop.close()
+
+    mock_done.assert_called_with(cached_file, Changed.CACHED)
+
+
+def test_schedule_formatting_diff_creates_manager(tmp_path: Path) -> None:
+    """schedule_formatting creates Manager when write_back is DIFF (lines 177, 178, 221)."""
+    src_file = tmp_path / "diff.py"
+    src_file.write_text("x = 1\n")
+    mode = Mode()
+    report = Report()
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch("black.concurrency.format_file_in_place", return_value=False):
+        try:
+            loop.run_until_complete(
+                schedule_formatting(
+                    sources={src_file},
+                    fast=False,
+                    write_back=WriteBack.DIFF,
+                    mode=mode,
+                    report=report,
+                    loop=loop,
+                    executor=executor,
+                    no_cache=True,
+                )
+            )
+        finally:
+            executor.shutdown(wait=False)
+            loop.close()
+
+    assert report.failure_count == 0
+
+
+def test_schedule_formatting_color_diff_creates_manager(tmp_path: Path) -> None:
+    """schedule_formatting creates Manager for COLOR_DIFF write_back (lines 177, 178, 221)."""
+    src_file = tmp_path / "color_diff.py"
+    src_file.write_text("a = 2\n")
+    mode = Mode()
+    report = Report()
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch("black.concurrency.format_file_in_place", return_value=False):
+        try:
+            loop.run_until_complete(
+                schedule_formatting(
+                    sources={src_file},
+                    fast=False,
+                    write_back=WriteBack.COLOR_DIFF,
+                    mode=mode,
+                    report=report,
+                    loop=loop,
+                    executor=executor,
+                    no_cache=True,
+                )
+            )
+        finally:
+            executor.shutdown(wait=False)
+            loop.close()
+
+    assert report.failure_count == 0
+
+
+def test_schedule_formatting_signal_handler_not_implemented(tmp_path: Path) -> None:
+    """schedule_formatting handles NotImplementedError from signal handlers (lines 193, 195)."""
+    src_file = tmp_path / "sigtest.py"
+    src_file.write_text("b = 3\n")
+    mode = Mode()
+    report = Report()
+
+    loop = asyncio.new_event_loop()
+    # Simulate Windows behavior where add_signal_handler raises NotImplementedError
+    loop.add_signal_handler = Mock(side_effect=NotImplementedError)
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch("black.concurrency.format_file_in_place", return_value=False):
+        try:
+            loop.run_until_complete(
+                schedule_formatting(
+                    sources={src_file},
+                    fast=False,
+                    write_back=WriteBack.NO,
+                    mode=mode,
+                    report=report,
+                    loop=loop,
+                    executor=executor,
+                    no_cache=True,
+                )
+            )
+        finally:
+            executor.shutdown(wait=False)
+            loop.close()
+
+    assert report.failure_count == 0
+
+
+def test_schedule_formatting_task_exception(tmp_path: Path) -> None:
+    """schedule_formatting calls report.failed when a task raises an exception (line 205)."""
+    src_file = tmp_path / "except.py"
+    src_file.write_text("c = 4\n")
+    mode = Mode()
+    report = Report()
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch(
+        "black.concurrency.format_file_in_place",
+        side_effect=ValueError("format error"),
+    ):
+        try:
+            loop.run_until_complete(
+                schedule_formatting(
+                    sources={src_file},
+                    fast=False,
+                    write_back=WriteBack.NO,
+                    mode=mode,
+                    report=report,
+                    loop=loop,
+                    executor=executor,
+                    no_cache=True,
+                )
+            )
+        finally:
+            executor.shutdown(wait=False)
+            loop.close()
+
+    assert report.failure_count == 1
+
+
+def test_schedule_formatting_task_exception_verbose(tmp_path: Path) -> None:
+    """schedule_formatting prints traceback when verbose and a task raises (lines 203, 204)."""
+    src_file = tmp_path / "verbose_except.py"
+    src_file.write_text("d = 5\n")
+    mode = Mode()
+    report = Report(verbose=True)
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    with patch(
+        "black.concurrency.format_file_in_place",
+        side_effect=RuntimeError("verbose error"),
+    ):
+        with patch("traceback.print_exception") as mock_tb:
+            try:
+                loop.run_until_complete(
+                    schedule_formatting(
+                        sources={src_file},
+                        fast=False,
+                        write_back=WriteBack.NO,
+                        mode=mode,
+                        report=report,
+                        loop=loop,
+                        executor=executor,
+                        no_cache=True,
+                    )
+                )
+            finally:
+                executor.shutdown(wait=False)
+                loop.close()
+
+    assert mock_tb.called
+    assert report.failure_count == 1
+
+
+def test_schedule_formatting_cancelled_task(tmp_path: Path) -> None:
+    """schedule_formatting handles cancelled tasks correctly (lines 201, 216)."""
+    src_file = tmp_path / "cancel.py"
+    src_file.write_text("e = 6\n")
+    mode = Mode()
+    report = Report()
+
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    # Create a pre-cancelled future to simulate a task that was cancelled
+    cancelled_fut: asyncio.Future = loop.create_future()
+    cancelled_fut.cancel()
+
+    # Patching run_in_executor to return the cancelled future means
+    # asyncio.ensure_future will return it directly (futures pass through unchanged)
+    with patch.object(loop, "run_in_executor", return_value=cancelled_fut):
+        try:
+            loop.run_until_complete(
+                schedule_formatting(
+                    sources={src_file},
+                    fast=False,
+                    write_back=WriteBack.NO,
+                    mode=mode,
+                    report=report,
+                    loop=loop,
+                    executor=executor,
+                    no_cache=True,
+                )
+            )
+        finally:
+            executor.shutdown(wait=False)
+            loop.close()
+
+    # No assertions needed; reaching here means the cancelled-task path was handled
